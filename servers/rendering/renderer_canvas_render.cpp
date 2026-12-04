@@ -229,3 +229,38 @@ void RendererCanvasRender::build_height_shadow_geometry(const Vector<Vector2> &p
 		}
 	}
 }
+
+bool RendererCanvasRender::compute_height_shadow_fit(const Light *p_light, const LocalVector<LightOccluderInstance *> &p_casters, Rect2 &r_fit, Transform2D &r_to_light_uv, Vector2 &r_light_uv) {
+	r_to_light_uv = p_light->light_shader_xform.affine_inverse();
+	r_light_uv = r_to_light_uv.xform(p_light->xform_cache.get_origin());
+
+	bool has_fit = false;
+	for (const LightOccluderInstance *instance : p_casters) {
+		const Transform2D xf = r_to_light_uv * instance->xform_cache;
+		const float k = MIN(instance->height / p_light->height, 0.98f);
+		const Vector2 centre = xf.xform(instance->aabb_cache.get_center());
+		const Rect2 &r = instance->aabb_cache;
+		const Vector2 r_end = r.get_end();
+		const Vector2 corners[4] = { r.position, Vector2(r_end.x, r.position.y), r_end, Vector2(r.position.x, r_end.y) };
+		for (const Vector2 &corner : corners) {
+			const Vector2 p = xf.xform(corner);
+			const Vector2 top = instance->parallel_shadow ? p + (centre - r_light_uv) * (1.0 / (1.0 - k) - 1.0) : r_light_uv + (p - r_light_uv) / (1.0 - k);
+			if (!has_fit) {
+				r_fit = Rect2(p, Vector2());
+				has_fit = true;
+			}
+			r_fit.expand_to(p);
+			r_fit.expand_to(top);
+		}
+	}
+	if (!has_fit) {
+		return false;
+	}
+	r_fit = r_fit.intersection(Rect2(0, 0, 1, 1));
+	if (r_fit.size.x <= 0.0 || r_fit.size.y <= 0.0) {
+		return false;
+	}
+	const real_t side = MAX(MAX(r_fit.size.x, r_fit.size.y), 0.02);
+	r_fit = Rect2(r_fit.get_center() - Vector2(side, side) * 0.5, Vector2(side, side)).grow(side * 0.02);
+	return true;
+}

@@ -12,6 +12,8 @@ if "GLES3_GLSL" in env["BUILDERS"]:
 
     # make sure we recompile shaders if include files change
     env.Depends([f + ".gen.h" for f in glsl_files], gl_include_files + ["#gles3_builders.py"])
+    # Height shadow math shared with the RD renderer.
+    env.Depends(["canvas.glsl.gen.h", "canvas_height_shadow.glsl.gen.h"], ["#servers/rendering/renderer_rd/shaders/canvas_height_shadow_inc.glsl"])
 
     # compile shaders
 
@@ -21,6 +23,7 @@ if "GLES3_GLSL" in env["BUILDERS"]:
     env.GLES3_GLSL("scene.glsl")
     env.GLES3_GLSL("sky.glsl")
     env.GLES3_GLSL("canvas_occlusion.glsl")
+    env.GLES3_GLSL("canvas_height_shadow.glsl")
     env.GLES3_GLSL("canvas_sdf.glsl")
     env.GLES3_GLSL("particles.glsl")
     env.GLES3_GLSL("particles_copy.glsl")

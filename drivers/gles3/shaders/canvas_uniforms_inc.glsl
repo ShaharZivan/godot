@@ -58,6 +58,7 @@ layout(std140) uniform CanvasData { //ubo:0
 #define LIGHT_FLAGS_BLEND_MODE_MIX uint(2 << 16)
 #define LIGHT_FLAGS_BLEND_MODE_MASK uint(3 << 16)
 #define LIGHT_FLAGS_HAS_SHADOW uint(1 << 20)
+#define LIGHT_FLAGS_HAS_HEIGHT_SHADOW uint(1 << 24)
 #define LIGHT_FLAGS_FILTER_SHIFT 22
 #define LIGHT_FLAGS_FILTER_MASK uint(3 << 22)
 #define LIGHT_FLAGS_SHADOW_NEAREST uint(0 << 22)
@@ -79,6 +80,16 @@ struct Light {
 	float shadow_y_ofs;
 
 	vec4 atlas_rect;
+
+	vec4 height_shadow_rect; // Tile in the height shadow atlas (UV offset, UV size).
+	vec4 height_shadow_fit; // Part of the light's texture square the tile covers.
+	vec2 height_shadow_light_uv;
+	float height_shadow_smooth; // PCF tap spacing, in tile texels.
+	float height_shadow_tile_size;
+	float height_shadow_inv_height;
+	float height_shadow_pad0;
+	float height_shadow_pad1;
+	float height_shadow_pad2;
 };
 
 layout(std140) uniform LightData { //ubo:2

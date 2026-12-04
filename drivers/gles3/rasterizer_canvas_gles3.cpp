@@ -267,6 +267,19 @@ void RasterizerCanvasGLES3::canvas_render_items(RID p_to_render_target, Item *p_
 				state.light_uniforms[index].flags |= LIGHT_FLAGS_HAS_SHADOW;
 			}
 
+			if (clight->shadow.enabled && clight->height_shadow.enabled) {
+				state.light_uniforms[index].flags |= LIGHT_FLAGS_HAS_HEIGHT_SHADOW;
+				for (int i = 0; i < 4; i++) {
+					state.light_uniforms[index].height_shadow_rect[i] = clight->height_shadow.atlas_rect[i];
+					state.light_uniforms[index].height_shadow_fit[i] = clight->height_shadow.fit[i];
+				}
+				state.light_uniforms[index].height_shadow_light_uv[0] = clight->height_shadow.light_uv.x;
+				state.light_uniforms[index].height_shadow_light_uv[1] = clight->height_shadow.light_uv.y;
+				state.light_uniforms[index].height_shadow_smooth = 1.0 + l->shadow_smooth;
+				state.light_uniforms[index].height_shadow_tile_size = state.height_shadow_tile_size;
+				state.light_uniforms[index].height_shadow_inv_height = clight->height_shadow.inv_height;
+			}
+
 			if (clight->texture.is_valid()) {
 				Rect2 atlas_rect = GLES3::TextureStorage::get_singleton()->texture_atlas_get_texture_rect(clight->texture);
 				state.light_uniforms[index].atlas_rect[0] = atlas_rect.position.x;
@@ -316,6 +329,14 @@ void RasterizerCanvasGLES3::canvas_render_items(RID p_to_render_target, Item *p_
 		}
 		glActiveTexture(GL_TEXTURE0 + GLES3::Config::get_singleton()->max_texture_image_units - 3);
 		glBindTexture(GL_TEXTURE_2D, shadow_tex);
+
+		// Height shadows. The white default reads as depth 1.0: nothing above the floor / floor height.
+		GLuint white = texture_storage->get_texture(texture_storage->texture_gl_get_default(GLES3::DEFAULT_GL_TEXTURE_WHITE))->tex_id;
+		glActiveTexture(GL_TEXTURE0 + GLES3::Config::get_singleton()->max_texture_image_units - 8);
+		glBindTexture(GL_TEXTURE_2D, state.height_shadow_texture != 0 ? state.height_shadow_texture : white);
+		const HeightReceiverBuffer *hb = height_receivers.getptr(p_to_render_target);
+		glActiveTexture(GL_TEXTURE0 + GLES3::Config::get_singleton()->max_texture_image_units - 9);
+		glBindTexture(GL_TEXTURE_2D, hb != nullptr ? hb->texture : white);
 	}
 
 	{
@@ -844,24 +865,51 @@ void RasterizerCanvasGLES3::_record_item_commands(const Item *p_item, RID p_rend
 	uint16_t shadow_mask = 0;
 
 	{
-		Light *light = p_lights;
-
-		while (light) {
+		// Gather every light reaching this item. When there are more than the item can take, keep the
+		// brightest at the item (rather than the first ones in list order), so the ones dropped are the
+		// ones that matter least there.
+		static thread_local LocalVector<Light *> candidates;
+		candidates.clear();
+		for (Light *light = p_lights; light; light = light->next_ptr) {
 			if (light->render_index_cache >= 0 && p_item->light_mask & light->item_mask && p_item->z_final >= light->z_min && p_item->z_final <= light->z_max && p_item->global_rect_cache.intersects(light->rect_cache)) {
-				uint32_t light_index = light->render_index_cache;
-				lights[light_count >> 2] |= light_index << ((light_count & 3) * 8);
-
-				if (p_item->light_mask & light->item_shadow_mask) {
-					shadow_mask |= 1 << light_count;
-				}
-
-				light_count++;
-
-				if (light_count == data.max_lights_per_item - 1) {
-					break;
-				}
+				candidates.push_back(light);
 			}
-			light = light->next_ptr;
+		}
+		const uint32_t cap = data.max_lights_per_item - 1;
+		if (candidates.size() > cap) {
+			const Rect2 &item_rect = p_item->global_rect_cache;
+			struct Scored {
+				Light *light;
+				float score;
+				bool operator<(const Scored &p_other) const { return score > p_other.score; } // Brightest first.
+			};
+			static thread_local LocalVector<Scored> scored;
+			scored.clear();
+			for (Light *light : candidates) {
+				// Light at the item's nearest point, from a linear falloff over the light's radius.
+				const Vector2 centre = light->rect_cache.get_center();
+				const real_t radius = MAX(light->rect_cache.size.x, light->rect_cache.size.y) * 0.5;
+				const Vector2 nearest = centre.clamp(item_rect.position, item_rect.get_end());
+				const real_t falloff = MAX(0.0, 1.0 - centre.distance_to(nearest) / MAX(radius, (real_t)1.0));
+				const float brightness = light->energy * MAX(MAX(light->color.r, light->color.g), light->color.b);
+				scored.push_back({ light, float(brightness * falloff) });
+			}
+			scored.sort();
+			for (uint32_t i = 0; i < cap; i++) {
+				candidates[i] = scored[i].light;
+			}
+			candidates.resize(cap);
+		}
+
+		for (Light *light : candidates) {
+			uint32_t light_index = light->render_index_cache;
+			lights[light_count >> 2] |= light_index << ((light_count & 3) * 8);
+
+			if (p_item->light_mask & light->item_shadow_mask) {
+				shadow_mask |= 1 << light_count;
+			}
+
+			light_count++;
 		}
 
 		base_flags |= light_count << INSTANCE_FLAGS_LIGHT_COUNT_SHIFT;
@@ -1642,6 +1690,7 @@ void RasterizerCanvasGLES3::light_update_shadow(RID p_rid, int p_shadow_index, c
 
 	CanvasLight *cl = canvas_light_owner.get_or_null(p_rid);
 	ERR_FAIL_COND(!cl->shadow.enabled);
+	cl->height_shadow.enabled = false; // Set again by light_update_height_shadow() if this light gets one.
 
 	_update_shadow_atlas();
 
@@ -1716,7 +1765,8 @@ void RasterizerCanvasGLES3::light_update_shadow(RID p_rid, int p_shadow_index, c
 		while (instance) {
 			OccluderPolygon *co = occluder_polygon_owner.get_or_null(instance->occluder);
 
-			if (!co || co->vertex_array == 0 || !(p_light_mask & instance->light_mask)) {
+			// Occluders with a height cast finite shadows in the height shadow pass instead.
+			if (!co || co->vertex_array == 0 || instance->height > 0.0 || !(p_light_mask & instance->light_mask)) {
 				instance = instance->next;
 				continue;
 			}
@@ -1750,6 +1800,292 @@ void RasterizerCanvasGLES3::light_update_shadow(RID p_rid, int p_shadow_index, c
 	glDepthMask(GL_FALSE);
 	glDisable(GL_DEPTH_TEST);
 	glDisable(GL_SCISSOR_TEST);
+}
+
+void RasterizerCanvasGLES3::_update_height_shadow_atlas(int p_tile_index) {
+	GLES3::Config *config = GLES3::Config::get_singleton();
+	const int rows_needed = p_tile_index / state.height_shadow_columns + 1;
+	if (state.height_shadow_fb != 0 && rows_needed <= state.height_shadow_rows) {
+		return;
+	}
+	const int max_rows = MAX(1, config->max_texture_size / state.height_shadow_tile_size);
+	ERR_FAIL_COND_MSG(rows_needed > max_rows, "Too many lights with height shadows for the height shadow atlas; lower rendering/2d/shadow_atlas/height_shadow_tile_size.");
+
+	if (state.height_shadow_fb != 0) {
+		glDeleteFramebuffers(1, &state.height_shadow_fb);
+		glDeleteTextures(1, &state.height_shadow_texture);
+	}
+	state.height_shadow_rows = rows_needed;
+
+	glGenTextures(1, &state.height_shadow_texture);
+	glBindTexture(GL_TEXTURE_2D, state.height_shadow_texture);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, state.height_shadow_tile_size * state.height_shadow_columns, state.height_shadow_tile_size * state.height_shadow_rows, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+	glGenFramebuffers(1, &state.height_shadow_fb);
+	glBindFramebuffer(GL_FRAMEBUFFER, state.height_shadow_fb);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, state.height_shadow_texture, 0);
+	const GLenum none = GL_NONE;
+	glDrawBuffers(1, &none);
+	glReadBuffer(GL_NONE);
+	glBindTexture(GL_TEXTURE_2D, 0);
+	glBindFramebuffer(GL_FRAMEBUFFER, GLES3::TextureStorage::system_fbo);
+}
+
+static void _set_uniform_2d_rows(CanvasHeightShadowShaderGLES3 &p_shader, RID p_version, CanvasHeightShadowShaderGLES3::ShaderVariant p_variant, CanvasHeightShadowShaderGLES3::Uniforms p_row1, CanvasHeightShadowShaderGLES3::Uniforms p_row2, const Transform2D &p_xf) {
+	p_shader.version_set_uniform(p_row1, p_xf.columns[0][0], p_xf.columns[1][0], 0, p_xf.columns[2][0], p_version, p_variant);
+	p_shader.version_set_uniform(p_row2, p_xf.columns[0][1], p_xf.columns[1][1], 0, p_xf.columns[2][1], p_version, p_variant);
+}
+
+void RasterizerCanvasGLES3::light_update_height_shadow(Light *p_light, int p_shadow_index, LightOccluderInstance *p_occluders) {
+	CanvasLight *cl = canvas_light_owner.get_or_null(p_light->light_internal);
+	ERR_FAIL_NULL(cl);
+	cl->height_shadow.enabled = false;
+	if (p_light->height <= 0.0) {
+		return; // The light's height is what makes shadows finite.
+	}
+
+	static thread_local LocalVector<LightOccluderInstance *> occluders;
+	occluders.clear();
+	for (LightOccluderInstance *instance = p_occluders; instance; instance = instance->next) {
+		if (instance->height <= 0.0 || instance->shadow_receiver_only || !(p_light->item_shadow_mask & instance->light_mask)) {
+			continue;
+		}
+		OccluderPolygon *co = occluder_polygon_owner.get_or_null(instance->occluder);
+		if (!co || co->height_vertex_array == 0) {
+			continue;
+		}
+		if (!p_light->rect_cache.intersects_transformed(instance->xform_cache, instance->aabb_cache)) {
+			continue;
+		}
+		occluders.push_back(instance);
+	}
+	Rect2 fit;
+	Transform2D to_light_uv;
+	Vector2 light_uv;
+	if (occluders.is_empty() || !compute_height_shadow_fit(p_light, occluders, fit, to_light_uv, light_uv)) {
+		return;
+	}
+
+	_update_height_shadow_atlas(p_shadow_index);
+	if (state.height_shadow_rows * state.height_shadow_columns <= p_shadow_index) {
+		return; // Atlas full (error already printed).
+	}
+	const CanvasHeightShadowShaderGLES3::ShaderVariant variant = CanvasHeightShadowShaderGLES3::MODE_SHADOW;
+	if (!height_shadow_render.shader.version_bind_shader(height_shadow_render.shader_version, variant)) {
+		return;
+	}
+
+	const int tile = state.height_shadow_tile_size;
+	const int col = p_shadow_index % state.height_shadow_columns;
+	const int row = p_shadow_index / state.height_shadow_columns;
+
+	glBindFramebuffer(GL_FRAMEBUFFER, state.height_shadow_fb);
+	glViewport(col * tile, row * tile, tile, tile);
+	glEnable(GL_SCISSOR_TEST);
+	glScissor(col * tile, row * tile, tile, tile);
+	glDepthMask(GL_TRUE);
+	glEnable(GL_DEPTH_TEST);
+	glDepthFunc(GL_LESS);
+	glDisable(GL_BLEND);
+	glDisable(GL_CULL_FACE);
+	RasterizerUtilGLES3::clear_depth(1.0); // w = 1: nothing above the floor.
+	glClear(GL_DEPTH_BUFFER_BIT);
+
+	CanvasHeightShadowShaderGLES3 &shader = height_shadow_render.shader;
+	const RID version = height_shadow_render.shader_version;
+	shader.version_set_uniform(CanvasHeightShadowShaderGLES3::LIGHT_UV, light_uv.x, light_uv.y, version, variant);
+	shader.version_set_uniform(CanvasHeightShadowShaderGLES3::FIT, fit.position.x, fit.position.y, fit.size.x, fit.size.y, version, variant);
+	for (LightOccluderInstance *instance : occluders) {
+		OccluderPolygon *co = occluder_polygon_owner.get_or_null(instance->occluder);
+		const Transform2D xf = to_light_uv * instance->xform_cache;
+		const Vector2 centre = xf.xform(instance->aabb_cache.get_center());
+		_set_uniform_2d_rows(shader, version, variant, CanvasHeightShadowShaderGLES3::TO_LIGHT_UV1, CanvasHeightShadowShaderGLES3::TO_LIGHT_UV2, xf);
+		shader.version_set_uniform(CanvasHeightShadowShaderGLES3::K, MIN(instance->height / p_light->height, 0.98f), version, variant);
+		shader.version_set_uniform(CanvasHeightShadowShaderGLES3::WINDING_SIGN, xf.determinant() < 0.0 ? -1.0f : 1.0f, version, variant);
+		shader.version_set_uniform(CanvasHeightShadowShaderGLES3::PARALLEL_DIR, centre.x - light_uv.x, centre.y - light_uv.y, version, variant);
+		shader.version_set_uniform(CanvasHeightShadowShaderGLES3::PARALLEL, instance->parallel_shadow ? 1.0f : 0.0f, version, variant);
+		glBindVertexArray(co->height_vertex_array);
+		glDrawElements(GL_TRIANGLES, co->height_index_count, GL_UNSIGNED_INT, nullptr);
+	}
+
+	glBindVertexArray(0);
+	glBindFramebuffer(GL_FRAMEBUFFER, GLES3::TextureStorage::system_fbo);
+	glDepthMask(GL_FALSE);
+	glDisable(GL_DEPTH_TEST);
+	glDisable(GL_SCISSOR_TEST);
+
+	const float atlas_w = float(tile * state.height_shadow_columns);
+	const float atlas_h = float(tile * state.height_shadow_rows);
+	cl->height_shadow.enabled = true;
+	cl->height_shadow.atlas_rect[0] = col * tile / atlas_w;
+	cl->height_shadow.atlas_rect[1] = row * tile / atlas_h;
+	cl->height_shadow.atlas_rect[2] = tile / atlas_w;
+	cl->height_shadow.atlas_rect[3] = tile / atlas_h;
+	cl->height_shadow.fit[0] = fit.position.x;
+	cl->height_shadow.fit[1] = fit.position.y;
+	cl->height_shadow.fit[2] = fit.size.x;
+	cl->height_shadow.fit[3] = fit.size.y;
+	cl->height_shadow.light_uv = light_uv;
+	cl->height_shadow.inv_height = 1.0 / p_light->height;
+}
+
+void RasterizerCanvasGLES3::render_height_receivers(RID p_render_target, LightOccluderInstance *p_occluders) {
+	bool any = false;
+	for (LightOccluderInstance *instance = p_occluders; instance && !any; instance = instance->next) {
+		if (instance->height > 0.0) {
+			OccluderPolygon *co = occluder_polygon_owner.get_or_null(instance->occluder);
+			any = co && co->height_cap_vertex_array != 0;
+		}
+	}
+	HeightReceiverBuffer *hb = height_receivers.getptr(p_render_target);
+	if (!any && !hb) {
+		return;
+	}
+
+	GLES3::TextureStorage *texture_storage = GLES3::TextureStorage::get_singleton();
+	const Size2i size = texture_storage->render_target_get_size(p_render_target);
+	if (size.width <= 0 || size.height <= 0) {
+		return;
+	}
+	if (!hb || hb->size != size) {
+		if (!hb) {
+			hb = &height_receivers.insert(p_render_target, HeightReceiverBuffer())->value;
+		} else {
+			glDeleteFramebuffers(1, &hb->fb);
+			glDeleteTextures(1, &hb->texture);
+		}
+		glGenTextures(1, &hb->texture);
+		glBindTexture(GL_TEXTURE_2D, hb->texture);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, size.width, size.height, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		glGenFramebuffers(1, &hb->fb);
+		glBindFramebuffer(GL_FRAMEBUFFER, hb->fb);
+		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, hb->texture, 0);
+		const GLenum none = GL_NONE;
+		glDrawBuffers(1, &none);
+		glReadBuffer(GL_NONE);
+		glBindTexture(GL_TEXTURE_2D, 0);
+		hb->size = size;
+	}
+
+	const CanvasHeightShadowShaderGLES3::ShaderVariant variant = CanvasHeightShadowShaderGLES3::MODE_RECEIVER;
+	if (!height_shadow_render.shader.version_bind_shader(height_shadow_render.shader_version, variant)) {
+		return;
+	}
+
+	// Same screen mapping as canvas_render_items(), so gl_FragCoord lookups line up.
+	const float y_scale = texture_storage->render_target_get_override_color(p_render_target).is_valid() ? -2.0f : 2.0f;
+	Transform2D to_clip;
+	to_clip.columns[0] = Vector2(2.0 / size.width, 0.0);
+	to_clip.columns[1] = Vector2(0.0, y_scale / size.height);
+	to_clip.columns[2] = Vector2(-1.0, -y_scale * 0.5);
+
+	glBindFramebuffer(GL_FRAMEBUFFER, hb->fb);
+	glViewport(0, 0, size.width, size.height);
+	glDisable(GL_SCISSOR_TEST);
+	glDepthMask(GL_TRUE);
+	glEnable(GL_DEPTH_TEST);
+	glDepthFunc(GL_LESS);
+	glDisable(GL_BLEND);
+	glDisable(GL_CULL_FACE);
+	RasterizerUtilGLES3::clear_depth(1.0); // Floor.
+	glClear(GL_DEPTH_BUFFER_BIT);
+
+	CanvasHeightShadowShaderGLES3 &shader = height_shadow_render.shader;
+	const RID version = height_shadow_render.shader_version;
+	for (LightOccluderInstance *instance = p_occluders; instance; instance = instance->next) {
+		if (instance->height <= 0.0) {
+			continue;
+		}
+		OccluderPolygon *co = occluder_polygon_owner.get_or_null(instance->occluder);
+		if (!co || co->height_cap_vertex_array == 0) {
+			continue;
+		}
+		_set_uniform_2d_rows(shader, version, variant, CanvasHeightShadowShaderGLES3::TO_CLIP1, CanvasHeightShadowShaderGLES3::TO_CLIP2, to_clip * instance->xform_cache);
+		shader.version_set_uniform(CanvasHeightShadowShaderGLES3::HEIGHT_PX, instance->height, version, variant);
+		glBindVertexArray(co->height_cap_vertex_array);
+		glDrawElements(GL_TRIANGLES, co->height_cap_index_count, GL_UNSIGNED_INT, nullptr);
+	}
+
+	glBindVertexArray(0);
+	glBindFramebuffer(GL_FRAMEBUFFER, GLES3::TextureStorage::system_fbo);
+	glDepthMask(GL_FALSE);
+	glDisable(GL_DEPTH_TEST);
+}
+
+void RasterizerCanvasGLES3::occluder_polygon_set_vertex_heights(RID p_occluder, const Vector<float> &p_heights) {
+	OccluderPolygon *oc = occluder_polygon_owner.get_or_null(p_occluder);
+	ERR_FAIL_NULL(oc);
+	oc->height_scales = p_heights;
+	_update_occluder_height_geometry(oc);
+}
+
+// Rebuilt from scratch: shapes rarely change.
+void RasterizerCanvasGLES3::_update_occluder_height_geometry(OccluderPolygon *p_oc) {
+	GLuint *arrays[2] = { &p_oc->height_vertex_array, &p_oc->height_cap_vertex_array };
+	for (GLuint *a : arrays) {
+		if (*a != 0) {
+			glDeleteVertexArrays(1, a);
+			*a = 0;
+		}
+	}
+	GLuint *buffers[4] = { &p_oc->height_vertex_buffer, &p_oc->height_index_buffer, &p_oc->height_cap_vertex_buffer, &p_oc->height_cap_index_buffer };
+	for (GLuint *b : buffers) {
+		if (*b != 0) {
+			glDeleteBuffers(1, b);
+			*b = 0;
+		}
+	}
+	p_oc->height_index_count = 0;
+	p_oc->height_cap_index_count = 0;
+
+	LocalVector<float> vertices;
+	LocalVector<uint32_t> indices;
+	LocalVector<float> cap_vertices;
+	LocalVector<uint32_t> cap_indices;
+	build_height_shadow_geometry(p_oc->height_points, p_oc->height_closed, p_oc->height_scales, vertices, indices, cap_vertices, cap_indices);
+
+	if (!indices.is_empty()) {
+		glGenVertexArrays(1, &p_oc->height_vertex_array);
+		glBindVertexArray(p_oc->height_vertex_array);
+		glGenBuffers(1, &p_oc->height_vertex_buffer);
+		glBindBuffer(GL_ARRAY_BUFFER, p_oc->height_vertex_buffer);
+		glBufferData(GL_ARRAY_BUFFER, vertices.size() * sizeof(float), vertices.ptr(), GL_STATIC_DRAW);
+		const GLsizei stride = HEIGHT_SHADOW_VERTEX_FLOATS * sizeof(float);
+		glEnableVertexAttribArray(0);
+		glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, stride, nullptr);
+		glEnableVertexAttribArray(1);
+		glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, stride, CAST_INT_TO_UCHAR_PTR(4 * sizeof(float)));
+		glGenBuffers(1, &p_oc->height_index_buffer);
+		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, p_oc->height_index_buffer);
+		glBufferData(GL_ELEMENT_ARRAY_BUFFER, indices.size() * sizeof(uint32_t), indices.ptr(), GL_STATIC_DRAW);
+		glBindVertexArray(0);
+		p_oc->height_index_count = indices.size();
+	}
+
+	if (!cap_indices.is_empty()) {
+		glGenVertexArrays(1, &p_oc->height_cap_vertex_array);
+		glBindVertexArray(p_oc->height_cap_vertex_array);
+		glGenBuffers(1, &p_oc->height_cap_vertex_buffer);
+		glBindBuffer(GL_ARRAY_BUFFER, p_oc->height_cap_vertex_buffer);
+		glBufferData(GL_ARRAY_BUFFER, cap_vertices.size() * sizeof(float), cap_vertices.ptr(), GL_STATIC_DRAW);
+		glEnableVertexAttribArray(0);
+		glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, HEIGHT_RECEIVER_VERTEX_FLOATS * sizeof(float), nullptr);
+		glGenBuffers(1, &p_oc->height_cap_index_buffer);
+		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, p_oc->height_cap_index_buffer);
+		glBufferData(GL_ELEMENT_ARRAY_BUFFER, cap_indices.size() * sizeof(uint32_t), cap_indices.ptr(), GL_STATIC_DRAW);
+		glBindVertexArray(0);
+		p_oc->height_cap_index_count = cap_indices.size();
+	}
+	glBindBuffer(GL_ARRAY_BUFFER, 0);
+	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
 }
 
 void RasterizerCanvasGLES3::light_update_directional_shadow(RID p_rid, int p_shadow_index, const Transform2D &p_light_xform, int p_light_mask, float p_cull_distance, const Rect2 &p_clip_rect, LightOccluderInstance *p_occluders) {
@@ -1980,6 +2316,10 @@ RID RasterizerCanvasGLES3::occluder_polygon_create() {
 void RasterizerCanvasGLES3::occluder_polygon_set_shape(RID p_occluder, const Vector<Vector2> &p_points, bool p_closed) {
 	OccluderPolygon *oc = occluder_polygon_owner.get_or_null(p_occluder);
 	ERR_FAIL_NULL(oc);
+
+	oc->height_points = p_points;
+	oc->height_closed = p_closed;
+	_update_occluder_height_geometry(oc);
 
 	Vector<Vector2> lines;
 
@@ -2412,6 +2752,10 @@ void RasterizerCanvasGLES3::reset_canvas() {
 	glBindTexture(GL_TEXTURE_2D, 0);
 	glActiveTexture(GL_TEXTURE0 + GLES3::Config::get_singleton()->max_texture_image_units - 3);
 	glBindTexture(GL_TEXTURE_2D, 0);
+	glActiveTexture(GL_TEXTURE0 + GLES3::Config::get_singleton()->max_texture_image_units - 8);
+	glBindTexture(GL_TEXTURE_2D, 0);
+	glActiveTexture(GL_TEXTURE0 + GLES3::Config::get_singleton()->max_texture_image_units - 9);
+	glBindTexture(GL_TEXTURE_2D, 0);
 	glActiveTexture(GL_TEXTURE0);
 
 	glBindBuffer(GL_ARRAY_BUFFER, 0);
@@ -2833,6 +3177,11 @@ RasterizerCanvasGLES3::RasterizerCanvasGLES3() {
 	state.shadow_texture_size = GLOBAL_GET("rendering/2d/shadow_atlas/size");
 	shadow_render.shader.initialize();
 	shadow_render.shader_version = shadow_render.shader.version_create();
+	height_shadow_render.shader.initialize();
+	height_shadow_render.shader_version = height_shadow_render.shader.version_create();
+	state.height_shadow_tile_size = MAX(64, Math::nearest_power_of_2_templated(int(GLOBAL_GET("rendering/2d/shadow_atlas/height_shadow_tile_size"))));
+	state.height_shadow_tile_size = MIN(state.height_shadow_tile_size, GLES3::Config::get_singleton()->max_texture_size);
+	state.height_shadow_columns = CLAMP(GLES3::Config::get_singleton()->max_texture_size / state.height_shadow_tile_size, 1, 8);
 
 	{
 		default_canvas_group_shader = material_storage->shader_allocate();
@@ -2897,6 +3246,16 @@ RasterizerCanvasGLES3::~RasterizerCanvasGLES3() {
 	GLES3::MaterialStorage *material_storage = GLES3::MaterialStorage::get_singleton();
 	material_storage->shaders.canvas_shader.version_free(data.canvas_shader_default_version);
 	shadow_render.shader.version_free(shadow_render.shader_version);
+	height_shadow_render.shader.version_free(height_shadow_render.shader_version);
+	if (state.height_shadow_fb != 0) {
+		glDeleteFramebuffers(1, &state.height_shadow_fb);
+		glDeleteTextures(1, &state.height_shadow_texture);
+	}
+	for (KeyValue<RID, HeightReceiverBuffer> &E : height_receivers) {
+		glDeleteFramebuffers(1, &E.value.fb);
+		glDeleteTextures(1, &E.value.texture);
+	}
+	height_receivers.clear();
 	material_storage->material_free(default_canvas_group_material);
 	material_storage->shader_free(default_canvas_group_shader);
 	material_storage->material_free(default_clip_children_material);

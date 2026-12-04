@@ -33,6 +33,7 @@
 #ifdef GLES3_ENABLED
 
 #include "drivers/gles3/shaders/canvas.glsl.gen.h"
+#include "drivers/gles3/shaders/canvas_height_shadow.glsl.gen.h"
 #include "drivers/gles3/shaders/canvas_occlusion.glsl.gen.h"
 #include "drivers/gles3/storage/material_storage.h"
 #include "servers/rendering/renderer_canvas_render.h"
@@ -80,6 +81,7 @@ class RasterizerCanvasGLES3 : public RendererCanvasRender {
 		LIGHT_FLAGS_BLEND_MODE_MIX = (2 << 16),
 		LIGHT_FLAGS_BLEND_MODE_MASK = (3 << 16),
 		LIGHT_FLAGS_HAS_SHADOW = (1 << 20),
+		LIGHT_FLAGS_HAS_HEIGHT_SHADOW = (1 << 24),
 		LIGHT_FLAGS_FILTER_SHIFT = 22
 
 	};
@@ -103,6 +105,13 @@ class RasterizerCanvasGLES3 : public RendererCanvasRender {
 			float y_offset;
 			Transform2D directional_xform;
 		} shadow;
+		struct {
+			bool enabled = false; // Height shadow map rendered for this light this frame.
+			float atlas_rect[4] = {}; // Tile in the height shadow atlas (UV offset, UV size).
+			float fit[4] = {}; // Part of the light's texture square the tile covers.
+			Vector2 light_uv;
+			float inv_height = 0.0;
+		} height_shadow;
 	};
 
 	RID_Owner<CanvasLight> canvas_light_owner;
@@ -120,7 +129,36 @@ class RasterizerCanvasGLES3 : public RendererCanvasRender {
 		GLuint sdf_vertex_array = 0;
 		GLuint sdf_index_buffer = 0;
 		bool sdf_is_lines = false;
+
+		// Height shadows (see RendererCanvasRender::build_height_shadow_geometry).
+		Vector<Vector2> height_points;
+		bool height_closed = true;
+		Vector<float> height_scales;
+		GLuint height_vertex_array = 0;
+		GLuint height_vertex_buffer = 0;
+		GLuint height_index_buffer = 0;
+		int height_index_count = 0;
+		GLuint height_cap_vertex_array = 0;
+		GLuint height_cap_vertex_buffer = 0;
+		GLuint height_cap_index_buffer = 0;
+		int height_cap_index_count = 0;
 	};
+
+	void _update_occluder_height_geometry(OccluderPolygon *p_oc);
+
+	struct {
+		CanvasHeightShadowShaderGLES3 shader;
+		RID shader_version;
+	} height_shadow_render;
+
+	// Receiver height buffer per render target (see render_height_receivers()). Depth texture:
+	// depth = 1 - height / 4096.
+	struct HeightReceiverBuffer {
+		GLuint texture = 0;
+		GLuint fb = 0;
+		Size2i size;
+	};
+	HashMap<RID, HeightReceiverBuffer> height_receivers;
 
 	RID_Owner<OccluderPolygon> occluder_polygon_owner;
 
@@ -146,6 +184,14 @@ class RasterizerCanvasGLES3 : public RendererCanvasRender {
 		float shadow_y_ofs;
 
 		float atlas_rect[4];
+
+		float height_shadow_rect[4]; // Tile in the height shadow atlas (UV offset, UV size).
+		float height_shadow_fit[4]; // Part of the light's texture square the tile covers.
+		float height_shadow_light_uv[2];
+		float height_shadow_smooth; // PCF tap spacing, in tile texels.
+		float height_shadow_tile_size; // In texels.
+		float height_shadow_inv_height;
+		float height_shadow_pad[3];
 	};
 
 	static_assert(sizeof(LightUniform) % 16 == 0, "2D light UBO size must be a multiple of 16 bytes");
@@ -306,6 +352,14 @@ public:
 		GLuint shadow_fb = 0;
 		int shadow_texture_size = 2048;
 
+		// Height shadow atlas: a depth texture of height_shadow_tile_size tiles, height_shadow_columns per
+		// row, grown a row at a time. Depth = w (see canvas_height_shadow_inc.glsl).
+		GLuint height_shadow_texture = 0;
+		GLuint height_shadow_fb = 0;
+		int height_shadow_tile_size = 1024;
+		int height_shadow_columns = 8;
+		int height_shadow_rows = 0;
+
 		bool using_directional_lights = false;
 
 		RID current_tex;
@@ -341,6 +395,10 @@ public:
 	void light_set_texture(RID p_rid, RID p_texture) override;
 	void light_set_use_shadow(RID p_rid, bool p_enable) override;
 	void light_update_shadow(RID p_rid, int p_shadow_index, const Transform2D &p_light_xform, int p_light_mask, float p_near, float p_far, LightOccluderInstance *p_occluders, const Rect2 &p_light_rect) override;
+	void light_update_height_shadow(Light *p_light, int p_shadow_index, LightOccluderInstance *p_occluders) override;
+	void render_height_receivers(RID p_render_target, LightOccluderInstance *p_occluders) override;
+	void occluder_polygon_set_vertex_heights(RID p_occluder, const Vector<float> &p_heights) override;
+	void _update_height_shadow_atlas(int p_tile_index);
 	void light_update_directional_shadow(RID p_rid, int p_shadow_index, const Transform2D &p_light_xform, int p_light_mask, float p_cull_distance, const Rect2 &p_clip_rect, LightOccluderInstance *p_occluders) override;
 
 	void render_sdf(RID p_render_target, LightOccluderInstance *p_occluders) override;

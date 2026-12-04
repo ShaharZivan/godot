@@ -332,6 +332,8 @@ flat in uvec4 varying_G;
 #ifndef DISABLE_LIGHTING
 uniform sampler2D atlas_texture; //texunit:-2
 uniform sampler2D shadow_atlas_texture; //texunit:-3
+uniform highp sampler2D height_shadow_texture; //texunit:-8
+uniform highp sampler2D height_receiver_texture; //texunit:-9
 #endif // DISABLE_LIGHTING
 uniform sampler2D color_buffer; //texunit:-4
 uniform sampler2D sdf_texture; //texunit:-5
@@ -454,8 +456,51 @@ vec3 light_normal_compute(vec3 light_vec, vec3 normal, vec3 base_color, vec3 lig
 #define SHADOW_TEST(m_uv) { highp float sd = SHADOW_DEPTH(m_uv); shadow += step(sd, shadow_uv.z / shadow_uv.w); }
 /* clang-format on */
 
+#include "../../../servers/rendering/renderer_rd/shaders/canvas_height_shadow_inc.glsl"
+
+// Height shadow of one positional light at light texture coordinate tex_uv, for a receiver receiver_height
+// pixels up. Lighter than the RD version for browsers: one bilinear test of the 4 nearest texels, or a
+// 5-tap cross of them for lights set to PCF5/PCF13.
+float height_shadow_tap(vec4 rect, float tile_size, vec2 tile_uv, float threshold) {
+	if (any(lessThan(tile_uv, vec2(0.0))) || any(greaterThan(tile_uv, vec2(1.0)))) {
+		return 0.0; // Outside the fit rect: nothing there casts.
+	}
+	vec2 p = tile_uv * tile_size - 0.5;
+	vec2 f = fract(p);
+	vec2 t0 = clamp(floor(p), vec2(0.0), vec2(tile_size - 1.0));
+	vec2 t1 = clamp(t0 + 1.0, vec2(0.0), vec2(tile_size - 1.0));
+	vec2 scale = rect.zw / tile_size;
+	vec2 a = rect.xy + (t0 + 0.5) * scale;
+	vec2 b = rect.xy + (t1 + 0.5) * scale;
+	float s00 = height_shadow_test(textureLod(height_shadow_texture, vec2(a.x, a.y), 0.0).r, threshold);
+	float s10 = height_shadow_test(textureLod(height_shadow_texture, vec2(b.x, a.y), 0.0).r, threshold);
+	float s01 = height_shadow_test(textureLod(height_shadow_texture, vec2(a.x, b.y), 0.0).r, threshold);
+	float s11 = height_shadow_test(textureLod(height_shadow_texture, vec2(b.x, b.y), 0.0).r, threshold);
+	return mix(mix(s00, s10, f.x), mix(s01, s11, f.x), f.y);
+}
+
+float height_shadow_compute(uint light_base, vec2 tex_uv, float receiver_height) {
+	vec4 rect = light_array[light_base].height_shadow_rect;
+	vec4 fit = light_array[light_base].height_shadow_fit;
+	float tile_size = light_array[light_base].height_shadow_tile_size;
+	float inv_h = light_array[light_base].height_shadow_inv_height;
+	float threshold = height_shadow_threshold(receiver_height, inv_h);
+	vec2 uv = height_shadow_lookup_uv(tex_uv, light_array[light_base].height_shadow_light_uv, min(receiver_height * inv_h, 0.95));
+	vec2 tile_uv = (uv - fit.xy) / fit.zw;
+	float shadow = height_shadow_tap(rect, tile_size, tile_uv, threshold);
+	if ((light_array[light_base].flags & LIGHT_FLAGS_FILTER_MASK) != LIGHT_FLAGS_SHADOW_NEAREST) {
+		float s = light_array[light_base].height_shadow_smooth / tile_size;
+		shadow += height_shadow_tap(rect, tile_size, tile_uv + vec2(s, 0.0), threshold);
+		shadow += height_shadow_tap(rect, tile_size, tile_uv - vec2(s, 0.0), threshold);
+		shadow += height_shadow_tap(rect, tile_size, tile_uv + vec2(0.0, s), threshold);
+		shadow += height_shadow_tap(rect, tile_size, tile_uv - vec2(0.0, s), threshold);
+		shadow /= 5.0;
+	}
+	return shadow;
+}
+
 //float distance = length(shadow_pos);
-vec4 light_shadow_compute(uint light_base, vec4 light_color, vec4 shadow_uv
+vec4 light_shadow_compute(uint light_base, vec4 light_color, vec4 shadow_uv, float extra_shadow
 #ifdef LIGHT_CODE_USED
 		,
 		vec3 shadow_modulate
@@ -491,6 +536,8 @@ vec4 light_shadow_compute(uint light_base, vec4 light_color, vec4 shadow_uv
 		SHADOW_TEST(shadow_uv.xy + shadow_pixel_size * 6.0);
 		shadow /= 13.0;
 	}
+
+	shadow = max(shadow, extra_shadow);
 
 	vec4 shadow_color = godot_unpackUnorm4x8(light_array[light_base].shadow_color);
 #ifdef LIGHT_CODE_USED
@@ -745,7 +792,7 @@ void main() {
 
 			vec4 shadow_uv = vec4(shadow_pos.x, light_array[light_base].shadow_y_ofs, shadow_pos.y * light_array[light_base].shadow_zfar_inv, 1.0);
 
-			light_color = light_shadow_compute(light_base, light_color, shadow_uv
+			light_color = light_shadow_compute(light_base, light_color, shadow_uv, 0.0
 #ifdef LIGHT_CODE_USED
 					,
 					shadow_modulate.rgb
@@ -758,6 +805,9 @@ void main() {
 		light_only_alpha += light_color.a;
 #endif
 	}
+
+	// Height of what this pixel shows (top of a height occluder, 0 = floor), for height shadows.
+	float height_receiver = (1.0 - textureLod(height_receiver_texture, gl_FragCoord.xy * screen_pixel_size, 0.0).r) * 4096.0;
 
 	// Positional Lights
 
@@ -847,7 +897,8 @@ void main() {
 			//float distance = length(shadow_pos);
 			vec4 shadow_uv = vec4(tex_ofs, light_array[light_base].shadow_y_ofs, dist, 1.0);
 
-			light_color = light_shadow_compute(light_base, light_color, shadow_uv
+			float height_shadow = bool(light_array[light_base].flags & LIGHT_FLAGS_HAS_HEIGHT_SHADOW) ? height_shadow_compute(light_base, tex_uv, height_receiver) : 0.0;
+			light_color = light_shadow_compute(light_base, light_color, shadow_uv, height_shadow
 #ifdef LIGHT_CODE_USED
 					,
 					shadow_modulate.rgb

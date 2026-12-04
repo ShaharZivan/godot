@@ -1220,15 +1220,9 @@ void RendererCanvasRenderRD::light_update_height_shadow(Light *p_light, int p_sh
 		return;
 	}
 
-	const Transform2D to_light_uv = p_light->light_shader_xform.affine_inverse();
-	const Vector2 light_uv = to_light_uv.xform(p_light->xform_cache.get_origin());
-
-	// Gather the casters, and fit the map to where their shadows can land (their footprints
-	// and footprints stretched to full height), so the map's texels go where shadows are.
+	// Gather the casters, then fit the map to where their shadows can land.
 	static thread_local LocalVector<LightOccluderInstance *> occluders;
 	occluders.clear();
-	Rect2 fit;
-	bool has_fit = false;
 	for (LightOccluderInstance *instance = p_occluders; instance; instance = instance->next) {
 		if (instance->height <= 0.0 || instance->shadow_receiver_only || !(p_light->item_shadow_mask & instance->light_mask)) {
 			continue;
@@ -1241,34 +1235,13 @@ void RendererCanvasRenderRD::light_update_height_shadow(Light *p_light, int p_sh
 			continue;
 		}
 		occluders.push_back(instance);
-
-		const Transform2D xf = to_light_uv * instance->xform_cache;
-		const float k = MIN(instance->height / p_light->height, 0.98f);
-		const Vector2 centre = xf.xform(instance->aabb_cache.get_center());
-		const Rect2 &r = instance->aabb_cache;
-		const Vector2 r_end = r.get_end();
-		const Vector2 corners[4] = { r.position, Vector2(r_end.x, r.position.y), r_end, Vector2(r.position.x, r_end.y) };
-		for (const Vector2 &corner : corners) {
-			const Vector2 p = xf.xform(corner);
-			const Vector2 top = instance->parallel_shadow ? p + (centre - light_uv) * (1.0 / (1.0 - k) - 1.0) : light_uv + (p - light_uv) / (1.0 - k);
-			if (!has_fit) {
-				fit = Rect2(p, Vector2());
-				has_fit = true;
-			}
-			fit.expand_to(p);
-			fit.expand_to(top);
-		}
 	}
-	if (occluders.is_empty()) {
+	Rect2 fit;
+	Transform2D to_light_uv;
+	Vector2 light_uv;
+	if (occluders.is_empty() || !compute_height_shadow_fit(p_light, occluders, fit, to_light_uv, light_uv)) {
 		return;
 	}
-	fit = fit.intersection(Rect2(0, 0, 1, 1));
-	if (fit.size.x <= 0.0 || fit.size.y <= 0.0) {
-		return; // Every shadow falls outside the light.
-	}
-	// Keep the fit square-ish in texels and not absurdly small.
-	const real_t side = MAX(MAX(fit.size.x, fit.size.y), 0.02);
-	fit = Rect2(fit.get_center() - Vector2(side, side) * 0.5, Vector2(side, side)).grow(side * 0.02);
 
 	_update_height_shadow_atlas(p_shadow_index);
 	if (state.height_shadow_rows * HEIGHT_SHADOW_ATLAS_COLUMNS <= p_shadow_index) {
@@ -2183,7 +2156,7 @@ RendererCanvasRenderRD::RendererCanvasRenderRD() {
 		actions.base_uniform_string = "material.";
 		actions.default_filter = ShaderLanguage::FILTER_LINEAR;
 		actions.default_repeat = ShaderLanguage::REPEAT_DISABLE;
-		actions.base_varying_index = 9;
+		actions.base_varying_index = 11; // 9 and 10 carry the light slots 16-31 and the light count/shadow mask (canvas.glsl).
 
 		actions.global_buffer_array_variable = "global_shader_uniforms.data";
 		actions.instance_uniform_index_variable = "read_draw_data_instance_offset";
