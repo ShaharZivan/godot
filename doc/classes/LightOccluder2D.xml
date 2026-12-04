@@ -10,14 +10,24 @@
 		<link title="2D lights and shadows">$DOCS_URL/tutorials/2d/2d_lights_and_shadows.html</link>
 	</tutorials>
 	<members>
+		<member name="height" type="float" setter="set_height" getter="get_height" default="0.0">
+			How tall the occluder is, in pixels. [code]0[/code] (default) makes it infinitely tall: the classic 2D shadow that reaches to the edge of the light. Above [code]0[/code], the occluder casts a finite shadow, as a prism this tall lit by a light standing [member Light2D.height] pixels above the floor: the taller the occluder relative to the light, the longer the shadow. Needs a light with [member Light2D.shadow_enabled] and a [member Light2D.height] above [code]0[/code].
+			What a shadow falls on has a height too: the footprints of height occluders mark their area as raised, so a tall object is not darkened by the shadow of a lower one next to it. See also [member shadow_receiver_only] and [member OccluderPolygon2D.vertex_heights].
+		</member>
 		<member name="occluder" type="OccluderPolygon2D" setter="set_occluder_polygon" getter="get_occluder_polygon">
 			The [OccluderPolygon2D] used to compute the shadow.
 		</member>
 		<member name="occluder_light_mask" type="int" setter="set_occluder_light_mask" getter="get_occluder_light_mask" default="1">
 			The LightOccluder2D's occluder light mask. The LightOccluder2D will cast shadows only from Light2D(s) that have the same light mask(s).
 		</member>
+		<member name="parallel_shadow" type="bool" setter="set_parallel_shadow" getter="is_parallel_shadow" default="false">
+			If [code]true[/code] (and [member height] is above [code]0[/code]), the shadow is pushed straight away from the light at constant width, as if the light were far away, instead of fanning out from it. Not physically correct, but a tall round object then casts a straight band rather than a ball.
+		</member>
 		<member name="sdf_collision" type="bool" setter="set_as_sdf_collision" getter="is_set_as_sdf_collision" default="true">
 			If enabled, the occluder will be part of a real-time generated signed distance field that can be used in custom shaders.
+		</member>
+		<member name="shadow_receiver_only" type="bool" setter="set_shadow_receiver_only" getter="is_shadow_receiver_only" default="false">
+			If [code]true[/code], this occluder casts no shadow. It only marks its area as [member height] pixels tall for whatever is drawn there, so shadows from lower occluders don't darken it. Use it to cover a sprite's whole outline when its shadow-casting polygons are smaller than the art.
 		</member>
 	</members>
 </class>

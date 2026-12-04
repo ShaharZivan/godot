@@ -2840,6 +2840,9 @@
 			The resolution scale to use for the 2D signed distance field. Higher values lead to a more precise and more stable signed distance field as the camera moves, at the cost of performance. The default value (50%) renders at half the resolution of the viewport size on each axis, which means the SDF is generated with 25% of the viewport's pixel count.
 			[b]Note:[/b] This property is only read when the project starts. To change the 2D SDF resolution scale at runtime, use [method RenderingServer.viewport_set_sdf_oversize_and_scale] instead.
 		</member>
+		<member name="rendering/2d/shadow_atlas/height_shadow_tile_size" type="int" setter="" getter="" default="1024">
+			Size in pixels (rounded to a power of 2) of each light's height shadow map, see [member LightOccluder2D.height]. Each map is fitted around where that light's shadows can land, so smaller sizes are often enough. Memory: about [code]tile_size * tile_size * 2[/code] bytes per light with height occluders in range.
+		</member>
 		<member name="rendering/2d/shadow_atlas/size" type="int" setter="" getter="" default="2048">
 			The size of the 2D shadow atlas in pixels. Higher values result in more precise [Light2D] shadows, at the cost of performance and video memory usage. The specified value is rounded up to the nearest power of 2.
 			[b]Note:[/b] This property is only read when the project starts. To change the 2D shadow atlas size at runtime, use [method RenderingServer.canvas_set_shadow_texture_size] instead.

@@ -759,6 +759,14 @@
 				Enables or disables light occluder.
 			</description>
 		</method>
+		<method name="canvas_light_occluder_set_height">
+			<return type="void" />
+			<param index="0" name="occluder" type="RID" />
+			<param index="1" name="height" type="float" />
+			<description>
+				Sets the occluder's height in pixels. [code]0[/code] means infinitely tall (classic 2D shadows). Equivalent to [member LightOccluder2D.height].
+			</description>
+		</method>
 		<method name="canvas_light_occluder_set_interpolated">
 			<return type="void" />
 			<param index="0" name="occluder" type="RID" />
@@ -775,12 +783,28 @@
 				The light mask. See [LightOccluder2D] for more information on light masks.
 			</description>
 		</method>
+		<method name="canvas_light_occluder_set_parallel_shadow">
+			<return type="void" />
+			<param index="0" name="occluder" type="RID" />
+			<param index="1" name="enable" type="bool" />
+			<description>
+				Casts the occluder's height shadow at constant width instead of fanning out from the light. Equivalent to [member LightOccluder2D.parallel_shadow].
+			</description>
+		</method>
 		<method name="canvas_light_occluder_set_polygon">
 			<return type="void" />
 			<param index="0" name="occluder" type="RID" />
 			<param index="1" name="polygon" type="RID" />
 			<description>
 				Sets a light occluder's polygon.
+			</description>
+		</method>
+		<method name="canvas_light_occluder_set_shadow_receiver_only">
+			<return type="void" />
+			<param index="0" name="occluder" type="RID" />
+			<param index="1" name="enable" type="bool" />
+			<description>
+				Makes the occluder cast nothing and only mark its area as raised. Equivalent to [member LightOccluder2D.shadow_receiver_only].
 			</description>
 		</method>
 		<method name="canvas_light_occluder_set_transform">
@@ -994,6 +1018,14 @@
 			<param index="2" name="closed" type="bool" />
 			<description>
 				Sets the shape of the occluder polygon.
+			</description>
+		</method>
+		<method name="canvas_occluder_polygon_set_vertex_heights">
+			<return type="void" />
+			<param index="0" name="occluder_polygon" type="RID" />
+			<param index="1" name="heights" type="PackedFloat32Array" />
+			<description>
+				Sets per-point height scales of an occluder polygon. Equivalent to [member OccluderPolygon2D.vertex_heights].
 			</description>
 		</method>
 		<method name="canvas_set_disable_scale">
