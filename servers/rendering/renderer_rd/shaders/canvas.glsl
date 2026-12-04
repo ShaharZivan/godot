@@ -33,6 +33,9 @@ layout(location = 2) out flat vec4 varying_A;
 layout(location = 3) out flat uvec4 varying_B;
 layout(location = 4) out flat uvec4 varying_C;
 
+layout(location = 9) out flat uvec4 varying_G; // Light indices 16-31.
+layout(location = 10) out flat uvec4 varying_H; // Light count, shadow mask.
+
 #ifdef USE_NINEPATCH
 layout(location = 5) out flat vec4 varying_D;
 layout(location = 6) out flat vec4 varying_E;
@@ -52,6 +55,8 @@ layout(location = 8) out vec2 pixel_size_interp;
 #define read_draw_data_flags params.flags
 #define read_draw_data_instance_offset params.instance_uniforms_ofs
 #define read_draw_data_lights params.lights
+#define read_draw_data_lights_hi params.lights_hi
+#define read_draw_data_light_info uvec2(params.light_count, params.shadow_mask)
 
 #else // !USE_ATTRIBUTES
 
@@ -67,6 +72,8 @@ layout(location = 13) in vec4 attrib_F;
 #endif // USE_PRIMITIVE
 layout(location = 14) in uvec4 attrib_G;
 layout(location = 15) in uvec4 attrib_H;
+layout(location = 16) in uvec4 attrib_I;
+layout(location = 17) in uvec4 attrib_J;
 
 #define read_draw_data_world_x attrib_A.xy
 #define read_draw_data_world_y attrib_A.zw
@@ -101,6 +108,8 @@ layout(location = 15) in uvec4 attrib_H;
 #define read_draw_data_flags attrib_G.z
 #define read_draw_data_instance_offset attrib_G.w
 #define read_draw_data_lights attrib_H
+#define read_draw_data_lights_hi attrib_I
+#define read_draw_data_light_info (attrib_J.xy)
 
 #endif // USE_ATTRIBUTES
 
@@ -129,6 +138,8 @@ void main() {
 	varying_B = uvec4(read_draw_data_flags, read_draw_data_instance_offset, packHalf2x16(read_draw_data_src_rect.xy), packHalf2x16(read_draw_data_src_rect.zw));
 #endif
 	varying_C = read_draw_data_lights;
+	varying_G = read_draw_data_lights_hi;
+	varying_H = uvec4(read_draw_data_light_info, 0u, 0u);
 #ifdef USE_NINEPATCH
 	varying_D = read_draw_data_ninepatch_margins;
 	varying_E = vec4(read_draw_data_dst_rect.z, read_draw_data_dst_rect.w, read_draw_data_ninepatch_pixel_size.x, read_draw_data_ninepatch_pixel_size.y);
@@ -322,6 +333,8 @@ layout(location = 1) in vec4 color_interp;
 #define read_draw_data_flags params.flags
 #define read_draw_data_instance_offset params.instance_uniforms_ofs
 #define read_draw_data_lights params.lights
+#define read_draw_data_lights_hi params.lights_hi
+#define read_draw_data_light_info uvec2(params.light_count, params.shadow_mask)
 
 #else // !USE_ATTRIBUTES
 
@@ -337,6 +350,10 @@ layout(location = 4) in flat uvec4 varying_C;
 #define read_draw_data_instance_offset varying_B.y
 #define read_draw_data_src_rect (varying_B.zw)
 #define read_draw_data_lights varying_C
+layout(location = 9) in flat uvec4 varying_G;
+layout(location = 10) in flat uvec4 varying_H;
+#define read_draw_data_lights_hi varying_G
+#define read_draw_data_light_info (varying_H.xy)
 
 #ifdef USE_NINEPATCH
 layout(location = 5) in flat vec4 varying_D;
@@ -494,8 +511,73 @@ vec3 light_normal_compute(vec3 light_vec, vec3 normal, vec3 base_color, vec3 lig
 	}
 }
 
+#include "canvas_height_shadow_inc.glsl"
+
+// Height shadow of one positional light at light texture coordinate tex_uv, for a receiver
+// receiver_height pixels above the floor. Each tap blends the test of the 4 nearest texels
+// (bilinear PCF) so edges stay smooth; the light's shadow filter picks 1, 5 or 13 taps.
+float height_shadow_tap(vec4 rect, float tile_size, vec2 tile_uv, float threshold) {
+	if (any(lessThan(tile_uv, vec2(0.0))) || any(greaterThan(tile_uv, vec2(1.0)))) {
+		return 0.0; // Outside the fit rect: nothing there casts.
+	}
+	vec2 p = tile_uv * tile_size - 0.5;
+	vec2 f = fract(p);
+	vec2 t0 = clamp(floor(p), vec2(0.0), vec2(tile_size - 1.0));
+	vec2 t1 = clamp(t0 + 1.0, vec2(0.0), vec2(tile_size - 1.0));
+	vec2 scale = rect.zw / tile_size;
+	vec2 a = rect.xy + (t0 + 0.5) * scale;
+	vec2 b = rect.xy + (t1 + 0.5) * scale;
+	float s00 = height_shadow_test(textureLod(sampler2D(height_shadow_texture, SAMPLER_NEAREST_CLAMP), vec2(a.x, a.y), 0.0).r, threshold);
+	float s10 = height_shadow_test(textureLod(sampler2D(height_shadow_texture, SAMPLER_NEAREST_CLAMP), vec2(b.x, a.y), 0.0).r, threshold);
+	float s01 = height_shadow_test(textureLod(sampler2D(height_shadow_texture, SAMPLER_NEAREST_CLAMP), vec2(a.x, b.y), 0.0).r, threshold);
+	float s11 = height_shadow_test(textureLod(sampler2D(height_shadow_texture, SAMPLER_NEAREST_CLAMP), vec2(b.x, b.y), 0.0).r, threshold);
+	return mix(mix(s00, s10, f.x), mix(s01, s11, f.x), f.y);
+}
+
+float height_shadow_compute(uint light_base, vec2 tex_uv, float receiver_height) {
+	vec4 rect = light_array.data[light_base].height_shadow_rect;
+	vec4 fit = light_array.data[light_base].height_shadow_fit;
+	vec2 light_uv = light_array.data[light_base].height_shadow_light_uv;
+	float tile_size = light_array.data[light_base].height_shadow_tile_size;
+	float inv_h = light_array.data[light_base].height_shadow_inv_height;
+	float spacing = light_array.data[light_base].height_shadow_smooth / tile_size;
+	uint filter_mode = light_array.data[light_base].flags & LIGHT_FLAGS_FILTER_MASK;
+
+	float threshold = height_shadow_threshold(receiver_height, inv_h);
+	vec2 uv = height_shadow_lookup_uv(tex_uv, light_uv, min(receiver_height * inv_h, 0.95));
+	vec2 tile_uv = (uv - fit.xy) / fit.zw;
+
+	// Soft edges, whatever the light's filter: a 3x3 grid of bilinear taps, spaced by the
+	// light's filter (wider for PCF5/PCF13) and shadow_smooth. Most pixels are fully lit or
+	// fully shadowed, so 5 plain texel reads around the grid decide those first.
+	float spacing_mult = filter_mode == LIGHT_FLAGS_SHADOW_PCF13 ? 2.0 : (filter_mode == LIGHT_FLAGS_SHADOW_PCF5 ? 1.5 : 1.0);
+	vec2 step_uv = vec2(spacing * spacing_mult);
+
+	if (any(lessThan(tile_uv, -step_uv * 2.0)) || any(greaterThan(tile_uv, vec2(1.0) + step_uv * 2.0))) {
+		return 0.0; // Well outside the fit rect: nothing there casts.
+	}
+	const vec2 probes[5] = vec2[](vec2(0.0), vec2(-1.5, -1.5), vec2(1.5, -1.5), vec2(-1.5, 1.5), vec2(1.5, 1.5));
+	float probe_sum = 0.0;
+	for (int i = 0; i < 5; i++) {
+		vec2 t = clamp(tile_uv + probes[i] * step_uv, vec2(0.0), vec2(1.0));
+		vec2 a = rect.xy + (min(floor(t * tile_size), vec2(tile_size - 1.0)) + 0.5) * rect.zw / tile_size;
+		probe_sum += height_shadow_test(textureLod(sampler2D(height_shadow_texture, SAMPLER_NEAREST_CLAMP), a, 0.0).r, threshold);
+	}
+	if (probe_sum == 0.0 || probe_sum == 5.0) {
+		return probe_sum / 5.0;
+	}
+
+	float shadow = 0.0;
+	for (int y = -1; y <= 1; y++) {
+		for (int x = -1; x <= 1; x++) {
+			shadow += height_shadow_tap(rect, tile_size, tile_uv + vec2(float(x), float(y)) * step_uv, threshold);
+		}
+	}
+	return shadow / 9.0;
+}
+
 //float distance = length(shadow_pos);
-vec4 light_shadow_compute(uint light_base, vec4 light_color, vec4 shadow_uv
+vec4 light_shadow_compute(uint light_base, vec4 light_color, vec4 shadow_uv, float extra_shadow
 #ifdef LIGHT_CODE_USED
 		,
 		vec3 shadow_modulate
@@ -535,6 +617,8 @@ vec4 light_shadow_compute(uint light_base, vec4 light_color, vec4 shadow_uv
 		shadow += texture_shadow(shadow_uv + shadow_pixel_size * 6.0);
 		shadow /= 13.0;
 	}
+
+	shadow = max(shadow, extra_shadow);
 
 	vec4 shadow_color = unpackUnorm4x8(light_array.data[light_base].shadow_color);
 #ifdef LIGHT_CODE_USED
@@ -638,7 +722,7 @@ void main() {
 		color *= texture(sampler2D(color_texture, texture_sampler), uv);
 	}
 
-	uint light_count = read_draw_data_flags & 15u; //max 15 lights
+	uint light_count = read_draw_data_light_info.x; // Up to MAX_LIGHTS_PER_ITEM.
 	bool using_light = ((light_count + canvas_data.directional_light_count) > 0) && sc_use_lighting();
 
 	vec3 normal;
@@ -749,7 +833,7 @@ void main() {
 
 				vec4 shadow_uv = vec4(shadow_pos.x, light_array.data[light_base].shadow_y_ofs, shadow_pos.y * light_array.data[light_base].shadow_zfar_inv, 1.0);
 
-				light_color = light_shadow_compute(light_base, light_color, shadow_uv
+				light_color = light_shadow_compute(light_base, light_color, shadow_uv, 0.0
 #ifdef LIGHT_CODE_USED
 						,
 						shadow_modulate.rgb
@@ -763,13 +847,17 @@ void main() {
 #endif
 		}
 
+		// Height of what this pixel shows (top of a height occluder, 0 = floor), for height shadows.
+		float height_receiver = textureLod(sampler2D(height_receiver_texture, SAMPLER_NEAREST_CLAMP), gl_FragCoord.xy * canvas_data.screen_pixel_size, 0.0).r;
+
 		// Positional Lights
 
 		for (uint i = 0; i < MAX_LIGHTS_PER_ITEM; i++) {
 			if (i >= light_count) {
 				break;
 			}
-			uint light_base = bitfieldExtract(read_draw_data_lights[i >> 2], (int(i) & 0x3) * 8, 8);
+			uint light_slot = i < 16u ? read_draw_data_lights[i >> 2] : read_draw_data_lights_hi[(i >> 2) & 3u];
+			uint light_base = bitfieldExtract(light_slot, (int(i) & 0x3) * 8, 8);
 
 			vec2 tex_uv = (vec4(vertex, 0.0, 1.0) * mat4(light_array.data[light_base].texture_matrix[0], light_array.data[light_base].texture_matrix[1], vec4(0.0, 0.0, 1.0, 0.0), vec4(0.0, 0.0, 0.0, 1.0))).xy; //multiply inverse given its transposed. Optimizer removes useless operations.
 			vec2 tex_uv_atlas = tex_uv * light_array.data[light_base].atlas_rect.zw + light_array.data[light_base].atlas_rect.xy;
@@ -804,7 +892,7 @@ void main() {
 			}
 #endif
 
-			if (bool(light_array.data[light_base].flags & LIGHT_FLAGS_HAS_SHADOW) && bool(read_draw_data_flags & (INSTANCE_FLAGS_SHADOW_MASKED << i))) {
+			if (bool(light_array.data[light_base].flags & LIGHT_FLAGS_HAS_SHADOW) && bool(read_draw_data_light_info.y & (1u << i))) {
 				vec2 shadow_pos = (vec4(shadow_vertex, 0.0, 1.0) * mat4(light_array.data[light_base].shadow_matrix[0], light_array.data[light_base].shadow_matrix[1], vec4(0.0, 0.0, 1.0, 0.0), vec4(0.0, 0.0, 0.0, 1.0))).xy; //multiply inverse given its transposed. Optimizer removes useless operations.
 
 				vec2 pos_norm = normalize(shadow_pos);
@@ -836,7 +924,8 @@ void main() {
 				//float distance = length(shadow_pos);
 				vec4 shadow_uv = vec4(tex_ofs, light_array.data[light_base].shadow_y_ofs, distance, 1.0);
 
-				light_color = light_shadow_compute(light_base, light_color, shadow_uv
+				float height_shadow = bool(light_array.data[light_base].flags & LIGHT_FLAGS_HAS_HEIGHT_SHADOW) ? height_shadow_compute(light_base, tex_uv, height_receiver) : 0.0;
+				light_color = light_shadow_compute(light_base, light_color, shadow_uv, height_shadow
 #ifdef LIGHT_CODE_USED
 						,
 						shadow_modulate.rgb

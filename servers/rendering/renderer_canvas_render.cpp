@@ -30,6 +30,8 @@
 
 #include "renderer_canvas_render.h"
 
+#include "core/math/geometry_2d.h"
+
 #include "servers/rendering/rendering_server_globals.h"
 
 RendererCanvasRender *RendererCanvasRender::singleton = nullptr;
@@ -135,5 +137,95 @@ const Rect2 &RendererCanvasRender::Item::get_rect() const {
 RendererCanvasRender::Item::CommandMesh::~CommandMesh() {
 	if (mesh_instance.is_valid()) {
 		RSG::mesh_storage->mesh_instance_free(mesh_instance);
+	}
+}
+
+void RendererCanvasRender::build_height_shadow_geometry(const Vector<Vector2> &p_points, bool p_closed, const Vector<float> &p_heights, LocalVector<float> &r_vertices, LocalVector<uint32_t> &r_indices, LocalVector<float> &r_cap_vertices, LocalVector<uint32_t> &r_cap_indices) {
+	r_vertices.clear();
+	r_indices.clear();
+	r_cap_vertices.clear();
+	r_cap_indices.clear();
+
+	LocalVector<Vector2> pts;
+	LocalVector<float> hs;
+	for (int i = 0; i < p_points.size(); i++) {
+		const float h = i < p_heights.size() ? CLAMP(p_heights[i], 0.0f, 1.0f) : 1.0f;
+		if (!pts.is_empty() && pts[pts.size() - 1].is_equal_approx(p_points[i])) {
+			hs[hs.size() - 1] = MAX(hs[hs.size() - 1], h);
+			continue;
+		}
+		pts.push_back(p_points[i]);
+		hs.push_back(h);
+	}
+	if (p_closed && pts.size() > 1 && pts[0].is_equal_approx(pts[pts.size() - 1])) {
+		hs[0] = MAX(hs[0], hs[hs.size() - 1]);
+		pts.resize(pts.size() - 1);
+		hs.resize(hs.size() - 1);
+	}
+	if (pts.size() < 2) {
+		return;
+	}
+
+	bool reversed = false;
+	if (p_closed) {
+		// Signed area: wind counter-clockwise (inside on the left of each edge).
+		real_t area = 0;
+		for (uint32_t i = 0; i < pts.size(); i++) {
+			const Vector2 &a = pts[i];
+			const Vector2 &b = pts[(i + 1) % pts.size()];
+			area += a.x * b.y - b.x * a.y;
+		}
+		reversed = area < 0;
+	}
+
+	const uint32_t edge_count = p_closed ? pts.size() : pts.size() - 1;
+	const float two_sided = p_closed ? 0.0 : 1.0;
+	for (uint32_t i = 0; i < edge_count; i++) {
+		const uint32_t j = (i + 1) % pts.size();
+		Vector2 a = pts[i];
+		Vector2 b = pts[j];
+		float ha = hs[i];
+		float hb = hs[j];
+		if (reversed) {
+			SWAP(a, b);
+			SWAP(ha, hb);
+		}
+		const uint32_t base = r_vertices.size() / HEIGHT_SHADOW_VERTEX_FLOATS;
+		// (along, up): bottom a, bottom b, top b, top a.
+		const float corners[4][2] = { { 0, 0 }, { 1, 0 }, { 1, hb }, { 0, ha } };
+		for (int c = 0; c < 4; c++) {
+			r_vertices.push_back(a.x);
+			r_vertices.push_back(a.y);
+			r_vertices.push_back(b.x);
+			r_vertices.push_back(b.y);
+			r_vertices.push_back(corners[c][0]);
+			r_vertices.push_back(corners[c][1]);
+			r_vertices.push_back(two_sided);
+			r_vertices.push_back(0.0);
+		}
+		r_indices.push_back(base + 0);
+		r_indices.push_back(base + 1);
+		r_indices.push_back(base + 2);
+		r_indices.push_back(base + 2);
+		r_indices.push_back(base + 3);
+		r_indices.push_back(base + 0);
+	}
+
+	if (p_closed && pts.size() >= 3) {
+		Vector<Vector2> poly;
+		for (const Vector2 &p : pts) {
+			poly.push_back(p);
+		}
+		const Vector<int> tris = Geometry2D::triangulate_polygon(poly);
+		if (!tris.is_empty()) {
+			for (uint32_t i = 0; i < pts.size(); i++) {
+				r_cap_vertices.push_back(pts[i].x);
+				r_cap_vertices.push_back(pts[i].y);
+				r_cap_vertices.push_back(hs[i]);
+			}
+			for (int t : tris) {
+				r_cap_indices.push_back(t);
+			}
+		}
 	}
 }

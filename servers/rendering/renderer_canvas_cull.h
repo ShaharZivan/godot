@@ -350,6 +350,9 @@ public:
 	void canvas_light_occluder_set_as_sdf_collision(RID p_occluder, bool p_enable);
 	void canvas_light_occluder_set_transform(RID p_occluder, const Transform2D &p_xform);
 	void canvas_light_occluder_set_light_mask(RID p_occluder, int p_mask);
+	void canvas_light_occluder_set_height(RID p_occluder, float p_height);
+	void canvas_light_occluder_set_parallel_shadow(RID p_occluder, bool p_enable);
+	void canvas_light_occluder_set_shadow_receiver_only(RID p_occluder, bool p_enable);
 
 	void canvas_light_occluder_set_interpolated(RID p_occluder, bool p_interpolated);
 	void canvas_light_occluder_reset_physics_interpolation(RID p_occluder);
@@ -359,6 +362,7 @@ public:
 	void canvas_occluder_polygon_initialize(RID p_rid);
 
 	void canvas_occluder_polygon_set_shape(RID p_occluder_polygon, const Vector<Vector2> &p_shape, bool p_closed);
+	void canvas_occluder_polygon_set_vertex_heights(RID p_occluder_polygon, const Vector<float> &p_heights);
 
 	void canvas_occluder_polygon_set_cull_mode(RID p_occluder_polygon, RSE::CanvasOccluderPolygonCullMode p_mode);
 

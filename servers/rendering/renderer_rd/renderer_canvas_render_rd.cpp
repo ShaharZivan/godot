@@ -452,6 +452,23 @@ RID RendererCanvasRenderRD::_create_base_uniform_set(RID p_to_render_target, boo
 
 	{
 		RD::Uniform u;
+		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
+		u.binding = 8;
+		u.append_id(state.height_shadow_texture);
+		uniforms.push_back(u);
+	}
+
+	{
+		RD::Uniform u;
+		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
+		u.binding = 22;
+		const HeightReceiverBuffer *hb = height_receivers.getptr(p_to_render_target);
+		u.append_id(hb ? hb->texture : state.height_receiver_placeholder);
+		uniforms.push_back(u);
+	}
+
+	{
+		RD::Uniform u;
 		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
 		u.binding = 9;
 		u.append_id(RendererRD::MaterialStorage::get_singleton()->global_shader_uniforms_get_storage_buffer());
@@ -640,6 +657,21 @@ void RendererCanvasRenderRD::canvas_render_items(RID p_to_render_target, Item *p
 			state.light_uniforms[index].flags |= l->shadow_filter << LIGHT_FLAGS_FILTER_SHIFT;
 			if (clight->shadow.enabled) {
 				state.light_uniforms[index].flags |= LIGHT_FLAGS_HAS_SHADOW;
+			}
+
+			if (clight->shadow.enabled && clight->height_shadow.enabled) {
+				state.light_uniforms[index].flags |= LIGHT_FLAGS_HAS_HEIGHT_SHADOW;
+				for (int i = 0; i < 4; i++) {
+					state.light_uniforms[index].height_shadow_rect[i] = clight->height_shadow.atlas_rect[i];
+				}
+				for (int i = 0; i < 4; i++) {
+					state.light_uniforms[index].height_shadow_fit[i] = clight->height_shadow.fit[i];
+				}
+				state.light_uniforms[index].height_shadow_light_uv[0] = clight->height_shadow.light_uv.x;
+				state.light_uniforms[index].height_shadow_light_uv[1] = clight->height_shadow.light_uv.y;
+				state.light_uniforms[index].height_shadow_smooth = 1.0 + l->shadow_smooth;
+				state.light_uniforms[index].height_shadow_tile_size = state.height_shadow_tile_size;
+				state.light_uniforms[index].height_shadow_inv_height = clight->height_shadow.inv_height;
 			}
 
 			if (clight->texture.is_valid()) {
@@ -1028,6 +1060,7 @@ void RendererCanvasRenderRD::_update_occluder_buffer(uint32_t p_size) {
 void RendererCanvasRenderRD::light_update_shadow(RID p_rid, int p_shadow_index, const Transform2D &p_light_xform, int p_light_mask, float p_near, float p_far, LightOccluderInstance *p_occluders, const Rect2 &p_light_rect) {
 	CanvasLight *cl = canvas_light_owner.get_or_null(p_rid);
 	ERR_FAIL_COND(!cl->shadow.enabled);
+	cl->height_shadow.enabled = false; // Set again by light_update_height_shadow() if this light gets one.
 
 	_update_shadow_atlas();
 
@@ -1054,7 +1087,8 @@ void RendererCanvasRenderRD::light_update_shadow(RID p_rid, int p_shadow_index, 
 			continue;
 		}
 
-		if (!(p_light_mask & instance->light_mask) || !p_light_rect.intersects_transformed(instance->xform_cache, instance->aabb_cache)) {
+		// Occluders with a height cast finite shadows in the height shadow pass instead.
+		if (instance->height > 0.0 || !(p_light_mask & instance->light_mask) || !p_light_rect.intersects_transformed(instance->xform_cache, instance->aabb_cache)) {
 			instance = instance->next;
 			continue;
 		}
@@ -1126,6 +1160,247 @@ void RendererCanvasRenderRD::light_update_shadow(RID p_rid, int p_shadow_index, 
 				RD::get_singleton()->draw_list_draw(draw_list, true);
 			}
 		}
+	}
+	RD::get_singleton()->draw_list_end();
+}
+
+RID RendererCanvasRenderRD::_create_height_shadow_placeholder() {
+	// Keeps the base uniform set valid before any light has height shadows: 1.0 = nothing above the floor.
+	RD::TextureFormat tf;
+	tf.texture_type = RD::TEXTURE_TYPE_2D;
+	tf.width = 4;
+	tf.height = 4;
+	tf.usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_UPDATE_BIT;
+	tf.format = RD::DATA_FORMAT_R16_SFLOAT;
+	Vector<uint8_t> data;
+	data.resize(4 * 4 * 2);
+	uint16_t *d = reinterpret_cast<uint16_t *>(data.ptrw());
+	for (int i = 0; i < 16; i++) {
+		d[i] = 0x3C00; // Half float 1.0.
+	}
+	Vector<Vector<uint8_t>> layers;
+	layers.push_back(data);
+	return RD::get_singleton()->texture_create(tf, RD::TextureView(), layers);
+}
+
+void RendererCanvasRenderRD::_update_height_shadow_atlas(int p_tile_index) {
+	int rows_needed = p_tile_index / HEIGHT_SHADOW_ATLAS_COLUMNS + 1;
+	if (state.height_shadow_fb.is_valid() && rows_needed <= state.height_shadow_rows) {
+		return;
+	}
+	int rows = rows_needed; // Grown a row at a time: a row of 1024 tiles is 16 MB.
+	rows = MIN(rows, MAX(1, 16384 / state.height_shadow_tile_size));
+	ERR_FAIL_COND_MSG(rows < rows_needed, "Too many lights with height shadows for the height shadow atlas; lower rendering/2d/shadow_atlas/height_shadow_tile_size.");
+
+	// Freeing the old texture invalidates the base uniform sets using it; they get recreated on next use.
+	RD::get_singleton()->free_rid(state.height_shadow_texture);
+	state.height_shadow_fb = RID();
+
+	RD::TextureFormat tf;
+	tf.texture_type = RD::TEXTURE_TYPE_2D;
+	tf.width = state.height_shadow_tile_size * HEIGHT_SHADOW_ATLAS_COLUMNS;
+	tf.height = state.height_shadow_tile_size * rows;
+	tf.usage_bits = RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT;
+	tf.format = RD::DATA_FORMAT_R16_SFLOAT; // ~0.1 px of height at a 220 px light: well inside the 0.5 px bias.
+	state.height_shadow_texture = RD::get_singleton()->texture_create(tf, RD::TextureView());
+	state.height_shadow_rows = rows;
+
+	Vector<RID> fb_textures;
+	fb_textures.push_back(state.height_shadow_texture);
+	state.height_shadow_fb = RD::get_singleton()->framebuffer_create(fb_textures);
+}
+
+void RendererCanvasRenderRD::light_update_height_shadow(Light *p_light, int p_shadow_index, LightOccluderInstance *p_occluders) {
+	CanvasLight *cl = canvas_light_owner.get_or_null(p_light->light_internal);
+	ERR_FAIL_NULL(cl);
+	cl->height_shadow.enabled = false;
+
+	// The light's height is what makes shadows finite; a light on the floor has none.
+	if (p_light->height <= 0.0) {
+		return;
+	}
+
+	const Transform2D to_light_uv = p_light->light_shader_xform.affine_inverse();
+	const Vector2 light_uv = to_light_uv.xform(p_light->xform_cache.get_origin());
+
+	// Gather the casters, and fit the map to where their shadows can land (their footprints
+	// and footprints stretched to full height), so the map's texels go where shadows are.
+	static thread_local LocalVector<LightOccluderInstance *> occluders;
+	occluders.clear();
+	Rect2 fit;
+	bool has_fit = false;
+	for (LightOccluderInstance *instance = p_occluders; instance; instance = instance->next) {
+		if (instance->height <= 0.0 || instance->shadow_receiver_only || !(p_light->item_shadow_mask & instance->light_mask)) {
+			continue;
+		}
+		OccluderPolygon *co = occluder_polygon_owner.get_or_null(instance->occluder);
+		if (!co || co->height_index_array.is_null()) {
+			continue;
+		}
+		if (!p_light->rect_cache.intersects_transformed(instance->xform_cache, instance->aabb_cache)) {
+			continue;
+		}
+		occluders.push_back(instance);
+
+		const Transform2D xf = to_light_uv * instance->xform_cache;
+		const float k = MIN(instance->height / p_light->height, 0.98f);
+		const Vector2 centre = xf.xform(instance->aabb_cache.get_center());
+		const Rect2 &r = instance->aabb_cache;
+		const Vector2 r_end = r.get_end();
+		const Vector2 corners[4] = { r.position, Vector2(r_end.x, r.position.y), r_end, Vector2(r.position.x, r_end.y) };
+		for (const Vector2 &corner : corners) {
+			const Vector2 p = xf.xform(corner);
+			const Vector2 top = instance->parallel_shadow ? p + (centre - light_uv) * (1.0 / (1.0 - k) - 1.0) : light_uv + (p - light_uv) / (1.0 - k);
+			if (!has_fit) {
+				fit = Rect2(p, Vector2());
+				has_fit = true;
+			}
+			fit.expand_to(p);
+			fit.expand_to(top);
+		}
+	}
+	if (occluders.is_empty()) {
+		return;
+	}
+	fit = fit.intersection(Rect2(0, 0, 1, 1));
+	if (fit.size.x <= 0.0 || fit.size.y <= 0.0) {
+		return; // Every shadow falls outside the light.
+	}
+	// Keep the fit square-ish in texels and not absurdly small.
+	const real_t side = MAX(MAX(fit.size.x, fit.size.y), 0.02);
+	fit = Rect2(fit.get_center() - Vector2(side, side) * 0.5, Vector2(side, side)).grow(side * 0.02);
+
+	_update_height_shadow_atlas(p_shadow_index);
+	if (state.height_shadow_rows * HEIGHT_SHADOW_ATLAS_COLUMNS <= p_shadow_index) {
+		return; // Atlas full (error already printed).
+	}
+
+	const int tile = state.height_shadow_tile_size;
+	const int col = p_shadow_index % HEIGHT_SHADOW_ATLAS_COLUMNS;
+	const int row = p_shadow_index / HEIGHT_SHADOW_ATLAS_COLUMNS;
+	const Rect2i tile_rect(col * tile, row * tile, tile, tile);
+
+	Color clear = Color(1, 1, 1, 1); // w = 1: nothing above the floor.
+	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(state.height_shadow_fb, RD::DRAW_CLEAR_ALL, VectorView(&clear, 1), 1.0f, 0, tile_rect);
+	RD::get_singleton()->draw_list_set_viewport(draw_list, tile_rect);
+	RD::get_singleton()->draw_list_bind_render_pipeline(draw_list, height_shadow_render.pipeline);
+
+	for (LightOccluderInstance *instance : occluders) {
+		OccluderPolygon *co = occluder_polygon_owner.get_or_null(instance->occluder);
+		const Transform2D xf = to_light_uv * instance->xform_cache;
+		const Vector2 centre = xf.xform(instance->aabb_cache.get_center());
+
+		HeightShadowPushConstant push_constant;
+		_update_transform_2d_to_mat2x4(xf, push_constant.to_light_uv);
+		push_constant.light_uv[0] = light_uv.x;
+		push_constant.light_uv[1] = light_uv.y;
+		// Anything as tall as the light or taller would cast an infinite shadow; stretch it far instead.
+		push_constant.k = MIN(instance->height / p_light->height, 0.98f);
+		push_constant.winding = xf.determinant() < 0.0 ? -1.0 : 1.0;
+		push_constant.fit[0] = fit.position.x;
+		push_constant.fit[1] = fit.position.y;
+		push_constant.fit[2] = fit.size.x;
+		push_constant.fit[3] = fit.size.y;
+		push_constant.parallel_dir[0] = centre.x - light_uv.x;
+		push_constant.parallel_dir[1] = centre.y - light_uv.y;
+		push_constant.parallel = instance->parallel_shadow ? 1 : 0;
+		push_constant.pad = 0;
+
+		RD::get_singleton()->draw_list_bind_vertex_array(draw_list, co->height_vertex_array);
+		RD::get_singleton()->draw_list_bind_index_array(draw_list, co->height_index_array);
+		RD::get_singleton()->draw_list_set_push_constant(draw_list, &push_constant, sizeof(HeightShadowPushConstant));
+		RD::get_singleton()->draw_list_draw(draw_list, true);
+	}
+	RD::get_singleton()->draw_list_end();
+
+	const float atlas_w = float(tile * HEIGHT_SHADOW_ATLAS_COLUMNS);
+	const float atlas_h = float(tile * state.height_shadow_rows);
+	cl->height_shadow.enabled = true;
+	cl->height_shadow.atlas_rect[0] = tile_rect.position.x / atlas_w;
+	cl->height_shadow.atlas_rect[1] = tile_rect.position.y / atlas_h;
+	cl->height_shadow.atlas_rect[2] = tile / atlas_w;
+	cl->height_shadow.atlas_rect[3] = tile / atlas_h;
+	cl->height_shadow.fit[0] = fit.position.x;
+	cl->height_shadow.fit[1] = fit.position.y;
+	cl->height_shadow.fit[2] = fit.size.x;
+	cl->height_shadow.fit[3] = fit.size.y;
+	cl->height_shadow.light_uv = light_uv;
+	cl->height_shadow.inv_height = 1.0 / p_light->height;
+}
+
+void RendererCanvasRenderRD::render_height_receivers(RID p_render_target, LightOccluderInstance *p_occluders) {
+	bool any = false;
+	for (LightOccluderInstance *instance = p_occluders; instance && !any; instance = instance->next) {
+		if (instance->height > 0.0) {
+			OccluderPolygon *co = occluder_polygon_owner.get_or_null(instance->occluder);
+			any = co && co->height_cap_index_array.is_valid();
+		}
+	}
+	HeightReceiverBuffer *hb = height_receivers.getptr(p_render_target);
+	if (!any && !hb) {
+		return;
+	}
+
+	RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
+	const Size2i size = texture_storage->render_target_get_size(p_render_target);
+	if (size.width <= 0 || size.height <= 0) {
+		return;
+	}
+	if (!hb || hb->size != size) {
+		const bool first = hb == nullptr;
+		if (first) {
+			hb = &height_receivers.insert(p_render_target, HeightReceiverBuffer())->value;
+		} else {
+			RD::get_singleton()->free_rid(hb->texture); // Also frees its framebuffer and the uniform sets using it.
+		}
+		RD::TextureFormat tf;
+		tf.texture_type = RD::TEXTURE_TYPE_2D;
+		tf.width = size.width;
+		tf.height = size.height;
+		tf.usage_bits = RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT;
+		tf.format = RD::DATA_FORMAT_R16_SFLOAT;
+		hb->texture = RD::get_singleton()->texture_create(tf, RD::TextureView());
+		Vector<RID> fb_textures;
+		fb_textures.push_back(hb->texture);
+		hb->fb = RD::get_singleton()->framebuffer_create(fb_textures);
+		hb->size = size;
+		if (first) {
+			// This target's cached base uniform sets still point at the placeholder: drop them.
+			RID sets[2] = { texture_storage->render_target_get_framebuffer_uniform_set(p_render_target), texture_storage->render_target_get_backbuffer_uniform_set(p_render_target) };
+			for (const RID &set : sets) {
+				if (set.is_valid() && RD::get_singleton()->uniform_set_is_valid(set)) {
+					RD::get_singleton()->free_rid(set);
+				}
+			}
+			texture_storage->render_target_set_framebuffer_uniform_set(p_render_target, RID());
+			texture_storage->render_target_set_backbuffer_uniform_set(p_render_target, RID());
+		}
+	}
+
+	Transform2D to_clip;
+	to_clip.columns[0] = Vector2(2.0 / size.width, 0.0);
+	to_clip.columns[1] = Vector2(0.0, 2.0 / size.height);
+	to_clip.columns[2] = Vector2(-1.0, -1.0);
+
+	Color clear = Color(0, 0, 0, 0); // Floor.
+	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(hb->fb, RD::DRAW_CLEAR_ALL, VectorView(&clear, 1));
+	RD::get_singleton()->draw_list_bind_render_pipeline(draw_list, height_shadow_render.receiver_pipeline);
+	for (LightOccluderInstance *instance = p_occluders; instance; instance = instance->next) {
+		if (instance->height <= 0.0) {
+			continue;
+		}
+		OccluderPolygon *co = occluder_polygon_owner.get_or_null(instance->occluder);
+		if (!co || co->height_cap_index_array.is_null()) {
+			continue;
+		}
+		HeightReceiverPushConstant push_constant;
+		_update_transform_2d_to_mat2x4(to_clip * instance->xform_cache, push_constant.to_clip);
+		push_constant.height = instance->height;
+		push_constant.pad[0] = push_constant.pad[1] = push_constant.pad[2] = 0;
+		RD::get_singleton()->draw_list_bind_vertex_array(draw_list, co->height_cap_vertex_array);
+		RD::get_singleton()->draw_list_bind_index_array(draw_list, co->height_cap_index_array);
+		RD::get_singleton()->draw_list_set_push_constant(draw_list, &push_constant, sizeof(HeightReceiverPushConstant));
+		RD::get_singleton()->draw_list_draw(draw_list, true);
 	}
 	RD::get_singleton()->draw_list_end();
 }
@@ -1208,6 +1483,67 @@ void RendererCanvasRenderRD::light_update_directional_shadow(RID p_rid, int p_sh
 	to_shadow.columns[2].x = 0.5;
 
 	cl->shadow.directional_xform = to_shadow * to_light_xform;
+}
+
+void RendererCanvasRenderRD::occluder_polygon_set_vertex_heights(RID p_occluder, const Vector<float> &p_heights) {
+	OccluderPolygon *oc = occluder_polygon_owner.get_or_null(p_occluder);
+	ERR_FAIL_NULL(oc);
+	oc->height_scales = p_heights;
+	_update_occluder_height_geometry(oc);
+}
+
+// Rebuilt from scratch: shapes rarely change.
+void RendererCanvasRenderRD::_update_occluder_height_geometry(OccluderPolygon *p_oc) {
+	RID *rids[8] = { &p_oc->height_vertex_array, &p_oc->height_vertex_buffer, &p_oc->height_index_array, &p_oc->height_index_buffer,
+		&p_oc->height_cap_vertex_array, &p_oc->height_cap_vertex_buffer, &p_oc->height_cap_index_array, &p_oc->height_cap_index_buffer };
+	for (RID *rid : rids) {
+		if (rid->is_valid()) {
+			RD::get_singleton()->free_rid(*rid);
+			*rid = RID();
+		}
+	}
+
+	LocalVector<float> vertices;
+	LocalVector<uint32_t> indices;
+	LocalVector<float> cap_vertices;
+	LocalVector<uint32_t> cap_indices;
+	build_height_shadow_geometry(p_oc->height_points, p_oc->height_closed, p_oc->height_scales, vertices, indices, cap_vertices, cap_indices);
+
+	if (!indices.is_empty()) {
+		Vector<uint8_t> vdata;
+		vdata.resize(vertices.size() * sizeof(float));
+		memcpy(vdata.ptrw(), vertices.ptr(), vdata.size());
+		Vector<uint8_t> idata;
+		idata.resize(indices.size() * sizeof(uint32_t));
+		memcpy(idata.ptrw(), indices.ptr(), idata.size());
+
+		p_oc->height_vertex_buffer = RD::get_singleton()->vertex_buffer_create(vdata.size(), vdata);
+		Vector<RID> buffers;
+		buffers.push_back(p_oc->height_vertex_buffer);
+		buffers.push_back(p_oc->height_vertex_buffer);
+		Vector<uint64_t> offsets;
+		offsets.push_back(0);
+		offsets.push_back(4 * sizeof(float));
+		p_oc->height_vertex_array = RD::get_singleton()->vertex_array_create(vertices.size() / HEIGHT_SHADOW_VERTEX_FLOATS, height_shadow_render.vertex_format, buffers, offsets);
+		p_oc->height_index_buffer = RD::get_singleton()->index_buffer_create(indices.size(), RD::INDEX_BUFFER_FORMAT_UINT32, idata);
+		p_oc->height_index_array = RD::get_singleton()->index_array_create(p_oc->height_index_buffer, 0, indices.size());
+	}
+
+	if (!cap_indices.is_empty()) {
+		Vector<uint8_t> vdata;
+		vdata.resize(cap_vertices.size() * sizeof(float));
+		memcpy(vdata.ptrw(), cap_vertices.ptr(), vdata.size());
+		Vector<uint8_t> idata;
+		idata.resize(cap_indices.size() * sizeof(uint32_t));
+		memcpy(idata.ptrw(), cap_indices.ptr(), idata.size());
+
+		p_oc->height_cap_vertex_buffer = RD::get_singleton()->vertex_buffer_create(vdata.size(), vdata);
+		Vector<RID> buffers;
+		buffers.push_back(p_oc->height_cap_vertex_buffer);
+		p_oc->height_cap_vertex_array = RD::get_singleton()->vertex_array_create(cap_vertices.size() / HEIGHT_RECEIVER_VERTEX_FLOATS, height_shadow_render.receiver_vertex_format, buffers);
+		p_oc->height_cap_index_buffer = RD::get_singleton()->index_buffer_create(cap_indices.size(), RD::INDEX_BUFFER_FORMAT_UINT32, idata);
+		p_oc->height_cap_index_array = RD::get_singleton()->index_array_create(p_oc->height_cap_index_buffer, 0, cap_indices.size());
+	}
 }
 
 void RendererCanvasRenderRD::render_sdf(RID p_render_target, LightOccluderInstance *p_occluders) {
@@ -1393,6 +1729,11 @@ void RendererCanvasRenderRD::occluder_polygon_set_shape(RID p_occluder, const Ve
 			RD::get_singleton()->buffer_update(oc->index_buffer, 0, indices.size(), ir);
 		}
 	}
+
+	// Height shadow geometry.
+	oc->height_points = p_points;
+	oc->height_closed = p_closed;
+	_update_occluder_height_geometry(oc);
 
 	// sdf
 
@@ -1924,6 +2265,71 @@ RendererCanvasRenderRD::RendererCanvasRenderRD() {
 		RD::get_singleton()->shader_destroy_modules(shadow_render.shader.version_get_shader(shadow_render.shader_version, SHADOW_RENDER_MODE_SDF));
 	}
 
+	{ // Height shadow rendering.
+		Vector<String> versions;
+		versions.push_back("\n"); // Shadow map.
+		versions.push_back("\n#define MODE_RECEIVER\n"); // Receiver height buffer.
+		height_shadow_render.shader.initialize(versions);
+		height_shadow_render.shader_version = height_shadow_render.shader.version_create();
+
+		Vector<RD::AttachmentFormat> attachments;
+		RD::AttachmentFormat af_color;
+		af_color.format = RD::DATA_FORMAT_R16_SFLOAT;
+		af_color.usage_flags = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT;
+		attachments.push_back(af_color);
+		height_shadow_render.framebuffer_format = RD::get_singleton()->framebuffer_format_create(attachments);
+
+		// Two attributes from one interleaved buffer: edge (vec4) and corner (vec4).
+		Vector<RD::VertexAttribute> vf;
+		RD::VertexAttribute va;
+		va.format = RD::DATA_FORMAT_R32G32B32A32_SFLOAT;
+		va.stride = sizeof(float) * HEIGHT_SHADOW_VERTEX_FLOATS;
+		va.location = 0;
+		va.offset = 0;
+		vf.push_back(va);
+		va.location = 1;
+		vf.push_back(va);
+		height_shadow_render.vertex_format = RD::get_singleton()->vertex_format_create(vf);
+
+		RD::PipelineColorBlendState blend;
+		RD::PipelineColorBlendState::Attachment ba;
+		ba.enable_blend = true;
+		ba.src_color_blend_factor = RD::BLEND_FACTOR_ONE;
+		ba.dst_color_blend_factor = RD::BLEND_FACTOR_ONE;
+		ba.color_blend_op = RD::BLEND_OP_MINIMUM;
+		ba.src_alpha_blend_factor = RD::BLEND_FACTOR_ONE;
+		ba.dst_alpha_blend_factor = RD::BLEND_FACTOR_ONE;
+		ba.alpha_blend_op = RD::BLEND_OP_MINIMUM;
+		blend.attachments.push_back(ba);
+
+		height_shadow_render.pipeline = RD::get_singleton()->render_pipeline_create(height_shadow_render.shader.version_get_shader(height_shadow_render.shader_version, 0), height_shadow_render.framebuffer_format, height_shadow_render.vertex_format, RD::RENDER_PRIMITIVE_TRIANGLES, RD::PipelineRasterizationState(), RD::PipelineMultisampleState(), RD::PipelineDepthStencilState(), blend, 0);
+
+		// Receiver height buffer: footprints filled with heights, MAX blended.
+		{
+			Vector<RD::AttachmentFormat> rattachments;
+			RD::AttachmentFormat raf;
+			raf.format = RD::DATA_FORMAT_R16_SFLOAT;
+			raf.usage_flags = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT;
+			rattachments.push_back(raf);
+			height_shadow_render.receiver_framebuffer_format = RD::get_singleton()->framebuffer_format_create(rattachments);
+		}
+		Vector<RD::VertexAttribute> rvf;
+		RD::VertexAttribute rva;
+		rva.format = RD::DATA_FORMAT_R32G32B32_SFLOAT;
+		rva.stride = sizeof(float) * HEIGHT_RECEIVER_VERTEX_FLOATS;
+		rva.location = 0;
+		rva.offset = 0;
+		rvf.push_back(rva);
+		height_shadow_render.receiver_vertex_format = RD::get_singleton()->vertex_format_create(rvf);
+		RD::PipelineColorBlendState max_blend = blend;
+		max_blend.attachments.write[0].color_blend_op = RD::BLEND_OP_MAXIMUM;
+		max_blend.attachments.write[0].alpha_blend_op = RD::BLEND_OP_MAXIMUM;
+		height_shadow_render.receiver_pipeline = RD::get_singleton()->render_pipeline_create(height_shadow_render.shader.version_get_shader(height_shadow_render.shader_version, 1), height_shadow_render.receiver_framebuffer_format, height_shadow_render.receiver_vertex_format, RD::RENDER_PRIMITIVE_TRIANGLES, RD::PipelineRasterizationState(), RD::PipelineMultisampleState(), RD::PipelineDepthStencilState(), max_blend, 0);
+
+		RD::get_singleton()->shader_destroy_modules(height_shadow_render.shader.version_get_shader(height_shadow_render.shader_version, 0));
+		RD::get_singleton()->shader_destroy_modules(height_shadow_render.shader.version_get_shader(height_shadow_render.shader_version, 1));
+	}
+
 	{ //bindings
 
 		state.canvas_state_buffer = RD::get_singleton()->uniform_buffer_create(sizeof(State::Buffer));
@@ -2009,6 +2415,16 @@ RendererCanvasRenderRD::RendererCanvasRenderRD() {
 		offset += sizeof(uint32_t) * 4;
 		vf.push_back(vd); // attrib_H
 
+		vd.location = 16;
+		vd.offset = offset;
+		offset += sizeof(uint32_t) * 4;
+		vf.push_back(vd); // attrib_I: light indices 16-31
+
+		vd.location = 17;
+		vd.offset = offset;
+		offset += sizeof(uint32_t) * 4;
+		vf.push_back(vd); // attrib_J: light count, shadow mask
+
 		// RECT, NINEPATCH
 		shader.quad_vertex_format_id = RD::get_singleton()->vertex_format_create(vf);
 
@@ -2036,6 +2452,22 @@ RendererCanvasRenderRD::RendererCanvasRenderRD() {
 		state.shadow_texture = RD::get_singleton()->texture_create(tf, RD::TextureView());
 	}
 
+	state.height_shadow_texture = _create_height_shadow_placeholder();
+	{
+		RD::TextureFormat tf;
+		tf.texture_type = RD::TEXTURE_TYPE_2D;
+		tf.width = 4;
+		tf.height = 4;
+		tf.usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT;
+		tf.format = RD::DATA_FORMAT_R16_SFLOAT;
+		Vector<uint8_t> data;
+		data.resize(4 * 4 * 2);
+		memset(data.ptrw(), 0, data.size()); // Height 0: everything on the floor.
+		Vector<Vector<uint8_t>> layers;
+		layers.push_back(data);
+		state.height_receiver_placeholder = RD::get_singleton()->texture_create(tf, RD::TextureView(), layers);
+	}
+
 	{
 		Vector<RD::Uniform> uniforms;
 
@@ -2060,6 +2492,7 @@ RendererCanvasRenderRD::RendererCanvasRenderRD() {
 	default_texture_info.sampler = info.sampler;
 
 	state.shadow_texture_size = GLOBAL_GET("rendering/2d/shadow_atlas/size");
+	state.height_shadow_tile_size = MAX(64, Math::nearest_power_of_2_templated(int(GLOBAL_GET("rendering/2d/shadow_atlas/height_shadow_tile_size"))));
 
 	//create functions for shader and material
 	material_storage->shader_set_data_request_function(RendererRD::MaterialStorage::SHADER_TYPE_2D, _create_shader_funcs);
@@ -2361,8 +2794,8 @@ void RendererCanvasRenderRD::_record_item_commands(const Item *p_item, RenderTar
 
 	bool skipping = false;
 
-	uint16_t light_count = 0;
-	uint16_t shadow_mask = 0;
+	uint32_t light_count = 0;
+	uint32_t shadow_mask = 0;
 
 	{
 		Light *light = p_lights;
@@ -2371,23 +2804,24 @@ void RendererCanvasRenderRD::_record_item_commands(const Item *p_item, RenderTar
 			if (light->render_index_cache >= 0 && p_item->light_mask & light->item_mask && p_item->z_final >= light->z_min && p_item->z_final <= light->z_max && p_item->global_rect_cache.intersects(light->rect_cache)) {
 				uint32_t light_index = light->render_index_cache;
 				// TODO: consider making lights a per-batch property and then baking light operations in the shader for better performance.
-				template_instance.lights[light_count >> 2] |= light_index << ((light_count & 3) * 8);
+				uint32_t *slots = light_count < 16 ? template_instance.lights : template_instance.lights_hi;
+				slots[(light_count & 15) >> 2] |= light_index << ((light_count & 3) * 8);
 
 				if (p_item->light_mask & light->item_shadow_mask) {
-					shadow_mask |= 1 << light_count;
+					shadow_mask |= 1u << light_count;
 				}
 
 				light_count++;
 
-				if (light_count == MAX_LIGHTS_PER_ITEM - 1) {
+				if (light_count == MAX_LIGHTS_PER_ITEM) {
 					break;
 				}
 			}
 			light = light->next_ptr;
 		}
 
-		template_instance.flags |= light_count << INSTANCE_FLAGS_LIGHT_COUNT_SHIFT;
-		template_instance.flags |= shadow_mask << INSTANCE_FLAGS_SHADOW_MASKED_SHIFT;
+		template_instance.light_count = light_count;
+		template_instance.shadow_mask = shadow_mask;
 	}
 
 	bool use_lighting = (light_count > 0 || using_directional_lights);
@@ -3379,6 +3813,15 @@ RendererCanvasRenderRD::~RendererCanvasRenderRD() {
 		shadow_render.shader.version_free(shadow_render.shader_version);
 		//this will also automatically clear all pipelines
 		RD::get_singleton()->free_rid(state.shadow_sampler);
+		height_shadow_render.shader.version_free(height_shadow_render.shader_version);
+		RD::get_singleton()->free_rid(state.height_shadow_texture); // Also frees its framebuffer.
+		RD::get_singleton()->free_rid(state.height_receiver_placeholder);
+		for (KeyValue<RID, HeightReceiverBuffer> &E : height_receivers) {
+			if (E.value.texture.is_valid()) {
+				RD::get_singleton()->free_rid(E.value.texture);
+			}
+		}
+		height_receivers.clear();
 	}
 
 	//buffers

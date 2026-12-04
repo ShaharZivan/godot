@@ -100,6 +100,16 @@ Vector<Vector2> OccluderPolygon2D::get_polygon() const {
 	return polygon;
 }
 
+void OccluderPolygon2D::set_vertex_heights(const Vector<float> &p_heights) {
+	vertex_heights = p_heights;
+	RS::get_singleton()->canvas_occluder_polygon_set_vertex_heights(occ_polygon, p_heights);
+	emit_changed();
+}
+
+Vector<float> OccluderPolygon2D::get_vertex_heights() const {
+	return vertex_heights;
+}
+
 void OccluderPolygon2D::set_closed(bool p_closed) {
 	if (closed == p_closed) {
 		return;
@@ -145,6 +155,10 @@ void OccluderPolygon2D::_bind_methods() {
 	BIND_ENUM_CONSTANT(CULL_DISABLED);
 	BIND_ENUM_CONSTANT(CULL_CLOCKWISE);
 	BIND_ENUM_CONSTANT(CULL_COUNTER_CLOCKWISE);
+
+	ClassDB::bind_method(D_METHOD("set_vertex_heights", "heights"), &OccluderPolygon2D::set_vertex_heights);
+	ClassDB::bind_method(D_METHOD("get_vertex_heights"), &OccluderPolygon2D::get_vertex_heights);
+	ADD_PROPERTY(PropertyInfo(Variant::PACKED_FLOAT32_ARRAY, "vertex_heights"), "set_vertex_heights", "get_vertex_heights");
 }
 
 OccluderPolygon2D::OccluderPolygon2D() {
@@ -266,6 +280,33 @@ int LightOccluder2D::get_occluder_light_mask() const {
 	return mask;
 }
 
+void LightOccluder2D::set_height(float p_height) {
+	height = MAX(0.0f, p_height);
+	RS::get_singleton()->canvas_light_occluder_set_height(occluder, height);
+}
+
+float LightOccluder2D::get_height() const {
+	return height;
+}
+
+void LightOccluder2D::set_parallel_shadow(bool p_enable) {
+	parallel_shadow = p_enable;
+	RS::get_singleton()->canvas_light_occluder_set_parallel_shadow(occluder, p_enable);
+}
+
+bool LightOccluder2D::is_parallel_shadow() const {
+	return parallel_shadow;
+}
+
+void LightOccluder2D::set_shadow_receiver_only(bool p_enable) {
+	shadow_receiver_only = p_enable;
+	RS::get_singleton()->canvas_light_occluder_set_shadow_receiver_only(occluder, p_enable);
+}
+
+bool LightOccluder2D::is_shadow_receiver_only() const {
+	return shadow_receiver_only;
+}
+
 PackedStringArray LightOccluder2D::get_configuration_warnings() const {
 	PackedStringArray warnings = Node2D::get_configuration_warnings();
 
@@ -295,12 +336,22 @@ void LightOccluder2D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_occluder_light_mask", "mask"), &LightOccluder2D::set_occluder_light_mask);
 	ClassDB::bind_method(D_METHOD("get_occluder_light_mask"), &LightOccluder2D::get_occluder_light_mask);
 
+	ClassDB::bind_method(D_METHOD("set_height", "height"), &LightOccluder2D::set_height);
+	ClassDB::bind_method(D_METHOD("get_height"), &LightOccluder2D::get_height);
+	ClassDB::bind_method(D_METHOD("set_parallel_shadow", "enable"), &LightOccluder2D::set_parallel_shadow);
+	ClassDB::bind_method(D_METHOD("is_parallel_shadow"), &LightOccluder2D::is_parallel_shadow);
+	ClassDB::bind_method(D_METHOD("set_shadow_receiver_only", "enable"), &LightOccluder2D::set_shadow_receiver_only);
+	ClassDB::bind_method(D_METHOD("is_shadow_receiver_only"), &LightOccluder2D::is_shadow_receiver_only);
+
 	ClassDB::bind_method(D_METHOD("set_as_sdf_collision", "enable"), &LightOccluder2D::set_as_sdf_collision);
 	ClassDB::bind_method(D_METHOD("is_set_as_sdf_collision"), &LightOccluder2D::is_set_as_sdf_collision);
 
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "occluder", PROPERTY_HINT_RESOURCE_TYPE, OccluderPolygon2D::get_class_static()), "set_occluder_polygon", "get_occluder_polygon");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "sdf_collision"), "set_as_sdf_collision", "is_set_as_sdf_collision");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "occluder_light_mask", PROPERTY_HINT_LAYERS_2D_RENDER), "set_occluder_light_mask", "get_occluder_light_mask");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "height", PROPERTY_HINT_RANGE, "0,1024,0.1,or_greater,suffix:px"), "set_height", "get_height");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "parallel_shadow"), "set_parallel_shadow", "is_parallel_shadow");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "shadow_receiver_only"), "set_shadow_receiver_only", "is_shadow_receiver_only");
 }
 
 LightOccluder2D::LightOccluder2D() {

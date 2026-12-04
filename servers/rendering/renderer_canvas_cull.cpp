@@ -2407,6 +2407,27 @@ void RendererCanvasCull::canvas_light_occluder_set_light_mask(RID p_occluder, in
 	occluder->light_mask = p_mask;
 }
 
+void RendererCanvasCull::canvas_light_occluder_set_height(RID p_occluder, float p_height) {
+	RendererCanvasRender::LightOccluderInstance *occluder = canvas_light_occluder_owner.get_or_null(p_occluder);
+	ERR_FAIL_NULL(occluder);
+
+	occluder->height = MAX(0.0f, p_height);
+}
+
+void RendererCanvasCull::canvas_light_occluder_set_parallel_shadow(RID p_occluder, bool p_enable) {
+	RendererCanvasRender::LightOccluderInstance *occluder = canvas_light_occluder_owner.get_or_null(p_occluder);
+	ERR_FAIL_NULL(occluder);
+
+	occluder->parallel_shadow = p_enable;
+}
+
+void RendererCanvasCull::canvas_light_occluder_set_shadow_receiver_only(RID p_occluder, bool p_enable) {
+	RendererCanvasRender::LightOccluderInstance *occluder = canvas_light_occluder_owner.get_or_null(p_occluder);
+	ERR_FAIL_NULL(occluder);
+
+	occluder->shadow_receiver_only = p_enable;
+}
+
 void RendererCanvasCull::canvas_light_occluder_set_interpolated(RID p_occluder, bool p_interpolated) {
 	RendererCanvasRender::LightOccluderInstance *occluder = canvas_light_occluder_owner.get_or_null(p_occluder);
 	ERR_FAIL_NULL(occluder);
@@ -2457,6 +2478,12 @@ void RendererCanvasCull::canvas_occluder_polygon_set_shape(RID p_occluder_polygo
 	for (RendererCanvasRender::LightOccluderInstance *E : occluder_poly->owners) {
 		E->aabb_cache = occluder_poly->aabb;
 	}
+}
+
+void RendererCanvasCull::canvas_occluder_polygon_set_vertex_heights(RID p_occluder_polygon, const Vector<float> &p_heights) {
+	LightOccluderPolygon *occluder_poly = canvas_light_occluder_polygon_owner.get_or_null(p_occluder_polygon);
+	ERR_FAIL_NULL(occluder_poly);
+	RSG::canvas_render->occluder_polygon_set_vertex_heights(occluder_poly->occluder, p_heights);
 }
 
 void RendererCanvasCull::canvas_occluder_polygon_set_cull_mode(RID p_occluder_polygon, RSE::CanvasOccluderPolygonCullMode p_mode) {

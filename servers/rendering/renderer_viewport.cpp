@@ -576,9 +576,13 @@ void RendererViewport::_draw_viewport(Viewport *p_viewport) {
 			while (light) {
 				RENDER_TIMESTAMP("Render PointLight2D Shadow");
 
-				RSG::canvas_render->light_update_shadow(light->light_internal, shadow_count++, light->xform_cache.affine_inverse(), light->item_shadow_mask, light->radius_cache / 1000.0, light->radius_cache * 1.1, occluders, light->rect_cache);
+				RSG::canvas_render->light_update_shadow(light->light_internal, shadow_count, light->xform_cache.affine_inverse(), light->item_shadow_mask, light->radius_cache / 1000.0, light->radius_cache * 1.1, occluders, light->rect_cache);
+				RSG::canvas_render->light_update_height_shadow(light, shadow_count, occluders);
+				shadow_count++;
 				light = light->shadows_next_ptr;
 			}
+
+			RSG::canvas_render->render_height_receivers(p_viewport->render_target, occluders);
 
 			RENDER_TIMESTAMP("< Render PointLight2D Shadows");
 		}

@@ -1111,6 +1111,9 @@ public:
 	FUNC2(canvas_light_occluder_set_as_sdf_collision, RID, bool)
 	FUNC2(canvas_light_occluder_set_transform, RID, const Transform2D &)
 	FUNC2(canvas_light_occluder_set_light_mask, RID, int)
+	FUNC2(canvas_light_occluder_set_height, RID, float)
+	FUNC2(canvas_light_occluder_set_parallel_shadow, RID, bool)
+	FUNC2(canvas_light_occluder_set_shadow_receiver_only, RID, bool)
 
 	FUNC2(canvas_light_occluder_set_interpolated, RID, bool)
 	FUNC1(canvas_light_occluder_reset_physics_interpolation, RID)
@@ -1118,6 +1121,7 @@ public:
 
 	FUNCRIDSPLIT(canvas_occluder_polygon)
 	FUNC3(canvas_occluder_polygon_set_shape, RID, const Vector<Vector2> &, bool)
+	FUNC2(canvas_occluder_polygon_set_vertex_heights, RID, const Vector<float> &)
 
 	FUNC2(canvas_occluder_polygon_set_cull_mode, RID, RSE::CanvasOccluderPolygonCullMode)
 

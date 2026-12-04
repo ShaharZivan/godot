@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "core/templates/local_vector.h"
 #include "servers/rendering/rendering_server_enums.h"
 #include "servers/rendering/rendering_server_types.h"
 
@@ -517,6 +518,15 @@ public:
 		Transform2D xform_prev;
 		Transform2D xform_cache;
 		int light_mask;
+		// Height shadows: 0 = infinitely tall (classic 2D shadow). > 0 = an occluder this many pixels tall,
+		// casting a finite shadow from a light standing Light::height pixels above the floor.
+		float height = 0.0;
+		// Cast as if the light were far away: the shape is pushed straight away from the light, constant width,
+		// instead of fanning out from it (a tall round thing otherwise casts a ball). Not physical.
+		bool parallel_shadow = false;
+		// Height occluder that casts nothing: it only marks its area as `height` tall in the receiver height
+		// buffer (e.g. a sprite's whole outline, so art outside its shadow polygon isn't taken for floor).
+		bool shadow_receiver_only = false;
 		bool sdf_collision;
 		RSE::CanvasOccluderPolygonCullMode cull_cache;
 
@@ -538,6 +548,30 @@ public:
 	virtual void light_set_use_shadow(RID p_rid, bool p_enable) = 0;
 	virtual void light_update_shadow(RID p_rid, int p_shadow_index, const Transform2D &p_light_xform, int p_light_mask, float p_near, float p_far, LightOccluderInstance *p_occluders, const Rect2 &p_light_rect) = 0;
 	virtual void light_update_directional_shadow(RID p_rid, int p_shadow_index, const Transform2D &p_light_xform, int p_light_mask, float p_cull_distance, const Rect2 &p_clip_rect, LightOccluderInstance *p_occluders) = 0;
+
+	// Height shadows. Renders the finite shadows of occluders with height > 0 into this light's
+	// height shadow map. Called right after light_update_shadow() with the same shadow index.
+	// Backends that don't implement it simply have no height shadows.
+	virtual void light_update_height_shadow(Light *p_light, int p_shadow_index, LightOccluderInstance *p_occluders) {}
+	// Height shadows: per-pixel height of whatever is on screen (the tops of height occluders, 0 = floor), so
+	// a tall thing isn't shaded by the shadow of a lower one next to it. Called once per viewport after the
+	// light shadow updates.
+	virtual void render_height_receivers(RID p_render_target, LightOccluderInstance *p_occluders) {}
+	// Per-point height scales of an occluder polygon (1 = the occluder's full height). Empty = all 1.
+	virtual void occluder_polygon_set_vertex_heights(RID p_occluder, const Vector<float> &p_heights) {}
+
+	// Height shadow geometry, shared by all backends. One quad per polygon edge, from the edge on the floor
+	// (z = 0) up to the same edge at the occluder's top (z = 1, scaled by the height at draw time).
+	// Each vertex is HEIGHT_SHADOW_VERTEX_FLOATS floats: edge start (x, y), edge end (x, y), position along
+	// the edge (0 or 1), height fraction (0 on the floor, else that point's height scale), two_sided
+	// (1 for open polylines), pad.
+	// Closed polygons are wound so the inside is on the left of each edge in the occluder's local space;
+	// the vertex shader drops the quads of edges facing the light (see height_shadow_project in the shaders).
+	// r_cap_* is the polygon's footprint, triangulated, HEIGHT_RECEIVER_VERTEX_FLOATS per vertex (x, y, height
+	// scale), for the receiver height buffer. Open polylines have none.
+	static constexpr int HEIGHT_SHADOW_VERTEX_FLOATS = 8;
+	static constexpr int HEIGHT_RECEIVER_VERTEX_FLOATS = 3;
+	static void build_height_shadow_geometry(const Vector<Vector2> &p_points, bool p_closed, const Vector<float> &p_heights, LocalVector<float> &r_vertices, LocalVector<uint32_t> &r_indices, LocalVector<float> &r_cap_vertices, LocalVector<uint32_t> &r_cap_indices);
 
 	virtual void render_sdf(RID p_render_target, LightOccluderInstance *p_occluders) = 0;
 

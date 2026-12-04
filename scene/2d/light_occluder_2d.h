@@ -47,6 +47,7 @@ private:
 	Vector<Vector2> polygon;
 	bool closed = true;
 	CullMode cull = CULL_DISABLED;
+	Vector<float> vertex_heights;
 
 	mutable Rect2 item_rect;
 	mutable bool rect_cache_dirty = true;
@@ -68,6 +69,9 @@ public:
 	void set_cull_mode(CullMode p_mode);
 	CullMode get_cull_mode() const;
 
+	void set_vertex_heights(const Vector<float> &p_heights);
+	Vector<float> get_vertex_heights() const;
+
 	virtual RID get_rid() const override;
 	OccluderPolygon2D();
 	~OccluderPolygon2D();
@@ -80,6 +84,9 @@ class LightOccluder2D : public Node2D {
 
 	RID occluder;
 	int mask = 1;
+	float height = 0.0;
+	bool parallel_shadow = false;
+	bool shadow_receiver_only = false;
 	Ref<OccluderPolygon2D> occluder_polygon;
 	bool sdf_collision = false;
 	void _poly_changed();
@@ -101,6 +108,15 @@ public:
 
 	void set_occluder_light_mask(int p_mask);
 	int get_occluder_light_mask() const;
+
+	void set_height(float p_height);
+	float get_height() const;
+
+	void set_parallel_shadow(bool p_enable);
+	bool is_parallel_shadow() const;
+
+	void set_shadow_receiver_only(bool p_enable);
+	bool is_shadow_receiver_only() const;
 
 	void set_as_sdf_collision(bool p_enable);
 	bool is_set_as_sdf_collision() const;
