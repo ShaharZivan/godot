@@ -351,6 +351,7 @@ public:
 	void canvas_light_occluder_set_transform(RID p_occluder, const Transform2D &p_xform);
 	void canvas_light_occluder_set_light_mask(RID p_occluder, int p_mask);
 	void canvas_light_occluder_set_height(RID p_occluder, float p_height);
+	void canvas_light_occluder_set_base_height(RID p_occluder, float p_height);
 	void canvas_light_occluder_set_parallel_shadow(RID p_occluder, bool p_enable);
 	void canvas_light_occluder_set_shadow_receiver_only(RID p_occluder, bool p_enable);
 

@@ -751,6 +751,14 @@
 				Enables or disables using the light occluder as a signed distance field for 2D particle collision.
 			</description>
 		</method>
+		<method name="canvas_light_occluder_set_base_height">
+			<return type="void" />
+			<param index="0" name="occluder" type="RID" />
+			<param index="1" name="height" type="float" />
+			<description>
+				Sets where a height occluder starts above the floor. See [member LightOccluder2D.base_height].
+			</description>
+		</method>
 		<method name="canvas_light_occluder_set_enabled">
 			<return type="void" />
 			<param index="0" name="occluder" type="RID" />

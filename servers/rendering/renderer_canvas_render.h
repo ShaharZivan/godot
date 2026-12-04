@@ -521,6 +521,9 @@ public:
 		// Height shadows: 0 = infinitely tall (classic 2D shadow). > 0 = an occluder this many pixels tall,
 		// casting a finite shadow from a light standing Light::height pixels above the floor.
 		float height = 0.0;
+		// Height shadows: where the occluder starts above the floor (an arm, a held gun). It casts only what
+		// lies between base_height and height, so its shadow comes loose from the floor. 0 = a solid column.
+		float base_height = 0.0;
 		// Cast as if the light were far away: the shape is pushed straight away from the light, constant width,
 		// instead of fanning out from it (a tall round thing otherwise casts a ball). Not physical.
 		bool parallel_shadow = false;
@@ -562,6 +565,9 @@ public:
 
 	// Height shadow geometry, shared by all backends. One quad per polygon edge, from the edge on the floor
 	// (z = 0) up to the same edge at the occluder's top (z = 1, scaled by the height at draw time).
+	// The bottom is lifted to the occluder's base_height at draw time. Closed polygons also get their
+	// footprint as triangles (a = b = the point, two_sided 1, pad 1 = "bottom cap"): a floating occluder's
+	// bottom projects off its footprint and has to be drawn; with base_height 0 the shader drops them.
 	// Each vertex is HEIGHT_SHADOW_VERTEX_FLOATS floats: edge start (x, y), edge end (x, y), position along
 	// the edge (0 or 1), height fraction (0 on the floor, else that point's height scale), two_sided
 	// (1 for open polylines), pad.

@@ -18,23 +18,32 @@
 //   a, b          the edge, wound so the occluder's inside is on the left
 //   along, up     corner of the edge quad (along the edge 0/1, height fraction)
 //   two_sided     1 for open polylines: always cast, never drop the quad
+//   bottom_cap    1 for the footprint triangles: drawn at the base, only when lifted
 //   k             occluder height / light height, clamped below 1
+//   k_base        occluder base_height / light height (<= k): where it starts
 //   winding       sign of the occluder-to-light-UV transform's determinant
 //   parallel      cast away from the light at constant width (see parallel_dir)
 //   parallel_dir  occluder centre - light, in light UV: the direction and stretch
 //                 a parallel cast uses for every point
 //   fit           the map's rect in light UV (position, size)
 // Returns the clip position; r_w receives w for the fragment shader.
-vec4 height_shadow_project(vec2 a, vec2 b, float along, float up, float two_sided, vec2 light_uv, float k, float winding, bool parallel, vec2 parallel_dir, vec4 fit, out float r_w) {
+vec4 height_shadow_project(vec2 a, vec2 b, float along, float up, float two_sided, float bottom_cap, vec2 light_uv, float k, float k_base, float winding, bool parallel, vec2 parallel_dir, vec4 fit, out float r_w) {
+	if (bottom_cap > 0.5 && k_base <= 0.0) {
+		// Standing on the floor: the footprint is under the occluder itself. Degenerate, nothing drawn.
+		r_w = 1.0;
+		return vec4(0.0, 0.0, 0.0, 1.0);
+	}
 	vec2 e = b - a;
 	vec2 outward = vec2(e.y, -e.x) * winding;
 	// Edges facing the light cast nothing beyond the occluder itself, and keeping them
 	// would shade the occluder's own top: collapse their quad onto the floor edge.
 	vec2 toward_light = parallel ? -parallel_dir : light_uv - a;
 	bool faces_light = dot(outward, toward_light) > 0.0;
-	float z = (two_sided > 0.5 || !faces_light) ? up : 0.0;
+	// z as a fraction of the light's height. The bottom sits at the base; a floating occluder's
+	// shadow then only covers what its base-to-top slab hides, loose from its footprint.
+	float z = (two_sided > 0.5 || !faces_light) && up > 0.0 ? max(up * k, k_base) : k_base;
 	vec2 p = mix(a, b, along);
-	float w = 1.0 - z * k;
+	float w = 1.0 - z;
 	r_w = w;
 	if (parallel) {
 		// Every point moves as the occluder's centre would: a straight band.

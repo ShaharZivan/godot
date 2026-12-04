@@ -226,6 +226,17 @@ void RendererCanvasRender::build_height_shadow_geometry(const Vector<Vector2> &p
 			for (int t : tris) {
 				r_cap_indices.push_back(t);
 			}
+			// The same footprint in the shadow stream, as the bottom cap (see the header).
+			const uint32_t base = r_vertices.size() / HEIGHT_SHADOW_VERTEX_FLOATS;
+			for (uint32_t i = 0; i < pts.size(); i++) {
+				const float v[HEIGHT_SHADOW_VERTEX_FLOATS] = { (float)pts[i].x, (float)pts[i].y, (float)pts[i].x, (float)pts[i].y, 0.0, 0.0, 1.0, 1.0 };
+				for (float f : v) {
+					r_vertices.push_back(f);
+				}
+			}
+			for (int t : tris) {
+				r_indices.push_back(base + t);
+			}
 		}
 	}
 }

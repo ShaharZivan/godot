@@ -1904,7 +1904,9 @@ void RasterizerCanvasGLES3::light_update_height_shadow(Light *p_light, int p_sha
 		const Transform2D xf = to_light_uv * instance->xform_cache;
 		const Vector2 centre = xf.xform(instance->aabb_cache.get_center());
 		_set_uniform_2d_rows(shader, version, variant, CanvasHeightShadowShaderGLES3::TO_LIGHT_UV1, CanvasHeightShadowShaderGLES3::TO_LIGHT_UV2, xf);
-		shader.version_set_uniform(CanvasHeightShadowShaderGLES3::K, MIN(instance->height / p_light->height, 0.98f), version, variant);
+		const float k = MIN(instance->height / p_light->height, 0.98f);
+		shader.version_set_uniform(CanvasHeightShadowShaderGLES3::K, k, version, variant);
+		shader.version_set_uniform(CanvasHeightShadowShaderGLES3::K_BASE, MIN(instance->base_height / p_light->height, k), version, variant);
 		shader.version_set_uniform(CanvasHeightShadowShaderGLES3::WINDING_SIGN, xf.determinant() < 0.0 ? -1.0f : 1.0f, version, variant);
 		shader.version_set_uniform(CanvasHeightShadowShaderGLES3::PARALLEL_DIR, centre.x - light_uv.x, centre.y - light_uv.y, version, variant);
 		shader.version_set_uniform(CanvasHeightShadowShaderGLES3::PARALLEL, instance->parallel_shadow ? 1.0f : 0.0f, version, variant);

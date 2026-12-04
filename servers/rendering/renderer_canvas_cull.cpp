@@ -2414,6 +2414,13 @@ void RendererCanvasCull::canvas_light_occluder_set_height(RID p_occluder, float 
 	occluder->height = MAX(0.0f, p_height);
 }
 
+void RendererCanvasCull::canvas_light_occluder_set_base_height(RID p_occluder, float p_height) {
+	RendererCanvasRender::LightOccluderInstance *occluder = canvas_light_occluder_owner.get_or_null(p_occluder);
+	ERR_FAIL_NULL(occluder);
+
+	occluder->base_height = MAX(0.0f, p_height);
+}
+
 void RendererCanvasCull::canvas_light_occluder_set_parallel_shadow(RID p_occluder, bool p_enable) {
 	RendererCanvasRender::LightOccluderInstance *occluder = canvas_light_occluder_owner.get_or_null(p_occluder);
 	ERR_FAIL_NULL(occluder);

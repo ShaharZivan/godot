@@ -3445,6 +3445,7 @@ void RenderingServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("canvas_light_occluder_set_transform", "occluder", "transform"), &RenderingServer::canvas_light_occluder_set_transform);
 	ClassDB::bind_method(D_METHOD("canvas_light_occluder_set_light_mask", "occluder", "mask"), &RenderingServer::canvas_light_occluder_set_light_mask);
 	ClassDB::bind_method(D_METHOD("canvas_light_occluder_set_height", "occluder", "height"), &RenderingServer::canvas_light_occluder_set_height);
+	ClassDB::bind_method(D_METHOD("canvas_light_occluder_set_base_height", "occluder", "height"), &RenderingServer::canvas_light_occluder_set_base_height);
 	ClassDB::bind_method(D_METHOD("canvas_light_occluder_set_parallel_shadow", "occluder", "enable"), &RenderingServer::canvas_light_occluder_set_parallel_shadow);
 	ClassDB::bind_method(D_METHOD("canvas_light_occluder_set_shadow_receiver_only", "occluder", "enable"), &RenderingServer::canvas_light_occluder_set_shadow_receiver_only);
 	ClassDB::bind_method(D_METHOD("canvas_light_occluder_set_interpolated", "occluder", "interpolated"), &RenderingServer::canvas_light_occluder_set_interpolated);

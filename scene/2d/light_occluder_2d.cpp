@@ -289,6 +289,15 @@ float LightOccluder2D::get_height() const {
 	return height;
 }
 
+void LightOccluder2D::set_base_height(float p_height) {
+	base_height = MAX(0.0f, p_height);
+	RS::get_singleton()->canvas_light_occluder_set_base_height(occluder, base_height);
+}
+
+float LightOccluder2D::get_base_height() const {
+	return base_height;
+}
+
 void LightOccluder2D::set_parallel_shadow(bool p_enable) {
 	parallel_shadow = p_enable;
 	RS::get_singleton()->canvas_light_occluder_set_parallel_shadow(occluder, p_enable);
@@ -338,6 +347,8 @@ void LightOccluder2D::_bind_methods() {
 
 	ClassDB::bind_method(D_METHOD("set_height", "height"), &LightOccluder2D::set_height);
 	ClassDB::bind_method(D_METHOD("get_height"), &LightOccluder2D::get_height);
+	ClassDB::bind_method(D_METHOD("set_base_height", "height"), &LightOccluder2D::set_base_height);
+	ClassDB::bind_method(D_METHOD("get_base_height"), &LightOccluder2D::get_base_height);
 	ClassDB::bind_method(D_METHOD("set_parallel_shadow", "enable"), &LightOccluder2D::set_parallel_shadow);
 	ClassDB::bind_method(D_METHOD("is_parallel_shadow"), &LightOccluder2D::is_parallel_shadow);
 	ClassDB::bind_method(D_METHOD("set_shadow_receiver_only", "enable"), &LightOccluder2D::set_shadow_receiver_only);
@@ -350,6 +361,7 @@ void LightOccluder2D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "sdf_collision"), "set_as_sdf_collision", "is_set_as_sdf_collision");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "occluder_light_mask", PROPERTY_HINT_LAYERS_2D_RENDER), "set_occluder_light_mask", "get_occluder_light_mask");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "height", PROPERTY_HINT_RANGE, "0,1024,0.1,or_greater,suffix:px"), "set_height", "get_height");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "base_height", PROPERTY_HINT_RANGE, "0,1024,0.1,or_greater,suffix:px"), "set_base_height", "get_base_height");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "parallel_shadow"), "set_parallel_shadow", "is_parallel_shadow");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "shadow_receiver_only"), "set_shadow_receiver_only", "is_shadow_receiver_only");
 }

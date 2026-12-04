@@ -1277,7 +1277,7 @@ void RendererCanvasRenderRD::light_update_height_shadow(Light *p_light, int p_sh
 		push_constant.parallel_dir[0] = centre.x - light_uv.x;
 		push_constant.parallel_dir[1] = centre.y - light_uv.y;
 		push_constant.parallel = instance->parallel_shadow ? 1 : 0;
-		push_constant.pad = 0;
+		push_constant.k_base = MIN(instance->base_height / p_light->height, push_constant.k);
 
 		RD::get_singleton()->draw_list_bind_vertex_array(draw_list, co->height_vertex_array);
 		RD::get_singleton()->draw_list_bind_index_array(draw_list, co->height_index_array);

@@ -31,7 +31,7 @@ void main() {
 #include "canvas_height_shadow_inc.glsl"
 
 layout(location = 0) in highp vec4 edge; // Edge start (xy) and end (zw), occluder local space.
-layout(location = 1) in highp vec4 corner; // along, up, two_sided, pad.
+layout(location = 1) in highp vec4 corner; // along, up, two_sided, bottom_cap.
 
 layout(push_constant, std430) uniform Constants {
 	mat2x4 to_light_uv; // Occluder local space -> light UV (transposed 2x3).
@@ -41,7 +41,7 @@ layout(push_constant, std430) uniform Constants {
 	vec4 fit; // The map's rect in light UV.
 	vec2 parallel_dir;
 	uint parallel;
-	float pad;
+	float k_base; // Occluder base height / light height.
 }
 constants;
 
@@ -52,7 +52,7 @@ void main() {
 	vec2 a = (vec4(edge.xy, 0.0, 1.0) * xf).xy;
 	vec2 b = (vec4(edge.zw, 0.0, 1.0) * xf).xy;
 	float w;
-	gl_Position = height_shadow_project(a, b, corner.x, corner.y, corner.z, constants.light_uv, constants.k, constants.winding, constants.parallel != 0u, constants.parallel_dir, constants.fit, w);
+	gl_Position = height_shadow_project(a, b, corner.x, corner.y, corner.z, corner.w, constants.light_uv, constants.k, constants.k_base, constants.winding, constants.parallel != 0u, constants.parallel_dir, constants.fit, w);
 	value_interp = w;
 }
 

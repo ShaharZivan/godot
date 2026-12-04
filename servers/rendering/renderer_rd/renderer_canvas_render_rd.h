@@ -336,7 +336,7 @@ class RendererCanvasRenderRD : public RendererCanvasRender {
 		float fit[4];
 		float parallel_dir[2];
 		uint32_t parallel;
-		float pad;
+		float k_base;
 	};
 
 	struct HeightReceiverPushConstant {

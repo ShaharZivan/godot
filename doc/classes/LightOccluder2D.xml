@@ -10,6 +10,9 @@
 		<link title="2D lights and shadows">$DOCS_URL/tutorials/2d/2d_lights_and_shadows.html</link>
 	</tutorials>
 	<members>
+		<member name="base_height" type="float" setter="set_base_height" getter="get_base_height" default="0.0">
+			Where the occluder starts above the floor, in pixels, for height shadows (see [member height]). [code]0[/code] makes it a solid column standing on the floor. Above [code]0[/code] it floats, like an arm or a held weapon: only the part between [member base_height] and [member height] casts, so its shadow is pushed away from the occluder by the gap underneath it.
+		</member>
 		<member name="height" type="float" setter="set_height" getter="get_height" default="0.0">
 			How tall the occluder is, in pixels. [code]0[/code] (default) makes it infinitely tall: the classic 2D shadow that reaches to the edge of the light. Above [code]0[/code], the occluder casts a finite shadow, as a prism this tall lit by a light standing [member Light2D.height] pixels above the floor: the taller the occluder relative to the light, the longer the shadow. Needs a light with [member Light2D.shadow_enabled] and a [member Light2D.height] above [code]0[/code].
 			What a shadow falls on has a height too: the footprints of height occluders mark their area as raised, so a tall object is not darkened by the shadow of a lower one next to it. See also [member shadow_receiver_only] and [member OccluderPolygon2D.vertex_heights].

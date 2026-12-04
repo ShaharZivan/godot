@@ -85,6 +85,7 @@ class LightOccluder2D : public Node2D {
 	RID occluder;
 	int mask = 1;
 	float height = 0.0;
+	float base_height = 0.0;
 	bool parallel_shadow = false;
 	bool shadow_receiver_only = false;
 	Ref<OccluderPolygon2D> occluder_polygon;
@@ -111,6 +112,9 @@ public:
 
 	void set_height(float p_height);
 	float get_height() const;
+
+	void set_base_height(float p_height);
+	float get_base_height() const;
 
 	void set_parallel_shadow(bool p_enable);
 	bool is_parallel_shadow() const;

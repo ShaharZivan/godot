@@ -1112,6 +1112,7 @@ public:
 	FUNC2(canvas_light_occluder_set_transform, RID, const Transform2D &)
 	FUNC2(canvas_light_occluder_set_light_mask, RID, int)
 	FUNC2(canvas_light_occluder_set_height, RID, float)
+	FUNC2(canvas_light_occluder_set_base_height, RID, float)
 	FUNC2(canvas_light_occluder_set_parallel_shadow, RID, bool)
 	FUNC2(canvas_light_occluder_set_shadow_receiver_only, RID, bool)
 
