@@ -579,8 +579,9 @@ public:
 	static constexpr int HEIGHT_RECEIVER_VERTEX_FLOATS = 3;
 	// Fits a light's height shadow map around where p_casters' shadows can land, in the light's texture
 	// square (light UV): their footprints and the same stretched to full height (or pushed, for parallel
-	// casters). Squared up and grown a little. False if every shadow lands outside the light.
-	static bool compute_height_shadow_fit(const Light *p_light, const LocalVector<LightOccluderInstance *> &p_casters, Rect2 &r_fit, Transform2D &r_to_light_uv, Vector2 &r_light_uv);
+	// casters). Squared up, sized in steps and snapped to its p_tile_size texel grid so it doesn't swim
+	// as the casters move a little. False if every shadow lands outside the light.
+	static bool compute_height_shadow_fit(const Light *p_light, const LocalVector<LightOccluderInstance *> &p_casters, int p_tile_size, Rect2 &r_fit, Transform2D &r_to_light_uv, Vector2 &r_light_uv);
 	static void build_height_shadow_geometry(const Vector<Vector2> &p_points, bool p_closed, const Vector<float> &p_heights, LocalVector<float> &r_vertices, LocalVector<uint32_t> &r_indices, LocalVector<float> &r_cap_vertices, LocalVector<uint32_t> &r_cap_indices);
 
 	virtual void render_sdf(RID p_render_target, LightOccluderInstance *p_occluders) = 0;

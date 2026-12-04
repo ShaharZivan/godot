@@ -241,7 +241,7 @@ void RendererCanvasRender::build_height_shadow_geometry(const Vector<Vector2> &p
 	}
 }
 
-bool RendererCanvasRender::compute_height_shadow_fit(const Light *p_light, const LocalVector<LightOccluderInstance *> &p_casters, Rect2 &r_fit, Transform2D &r_to_light_uv, Vector2 &r_light_uv) {
+bool RendererCanvasRender::compute_height_shadow_fit(const Light *p_light, const LocalVector<LightOccluderInstance *> &p_casters, int p_tile_size, Rect2 &r_fit, Transform2D &r_to_light_uv, Vector2 &r_light_uv) {
 	r_to_light_uv = p_light->light_shader_xform.affine_inverse();
 	r_light_uv = r_to_light_uv.xform(p_light->xform_cache.get_origin());
 
@@ -271,7 +271,15 @@ bool RendererCanvasRender::compute_height_shadow_fit(const Light *p_light, const
 	if (r_fit.size.x <= 0.0 || r_fit.size.y <= 0.0) {
 		return false;
 	}
-	const real_t side = MAX(MAX(r_fit.size.x, r_fit.size.y), 0.02);
-	r_fit = Rect2(r_fit.get_center() - Vector2(side, side) * 0.5, Vector2(side, side)).grow(side * 0.02);
+	// A stable map: the side is rounded up to quarter-octave steps and the corner snapped to the map's own
+	// texel grid. Fitted exactly, the map slid under the shadows whenever the casters' bounds shifted a
+	// little (a unit turning to aim), and every shadow of the light shimmered. Now the grid only moves when
+	// the bounds cross a size step.
+	const real_t need = MAX(MAX(r_fit.size.x, r_fit.size.y), 0.02) * 1.04;
+	const real_t side = Math::pow((real_t)2.0, Math::ceil(Math::log(need) / Math::log((real_t)2.0) * 4) / 4);
+	const real_t texel = side / MAX(p_tile_size, 1);
+	Vector2 corner = r_fit.get_center() - Vector2(side, side) * 0.5;
+	corner = (corner / texel).floor() * texel;
+	r_fit = Rect2(corner, Vector2(side, side));
 	return true;
 }

@@ -1866,7 +1866,7 @@ void RasterizerCanvasGLES3::light_update_height_shadow(Light *p_light, int p_sha
 	Rect2 fit;
 	Transform2D to_light_uv;
 	Vector2 light_uv;
-	if (occluders.is_empty() || !compute_height_shadow_fit(p_light, occluders, fit, to_light_uv, light_uv)) {
+	if (occluders.is_empty() || !compute_height_shadow_fit(p_light, occluders, state.height_shadow_tile_size, fit, to_light_uv, light_uv)) {
 		return;
 	}
 
