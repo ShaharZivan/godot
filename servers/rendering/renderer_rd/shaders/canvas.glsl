@@ -618,16 +618,17 @@ vec4 light_shadow_compute(uint light_base, vec4 light_color, vec4 shadow_uv, flo
 		shadow /= 13.0;
 	}
 
-	shadow = max(shadow, extra_shadow);
-
 	vec4 shadow_color = unpackUnorm4x8(light_array.data[light_base].shadow_color);
-#ifdef LIGHT_CODE_USED
-	shadow_color.rgb *= shadow_modulate;
-#endif
-
 	shadow_color.a *= light_color.a; //respect light alpha
 
-	return mix(light_color, shadow_color, shadow);
+	vec4 occluder_color = shadow_color;
+#ifdef LIGHT_CODE_USED
+	occluder_color.rgb *= shadow_modulate;
+#endif
+
+	// Height shadows go on top of the occluder shadow, so SHADOW_MODULATE can light
+	// up the area behind an occluder without erasing what stands in it.
+	return mix(mix(light_color, occluder_color, shadow), shadow_color, extra_shadow);
 }
 
 void light_blend_compute(uint light_base, vec4 light_color, inout vec3 color) {
