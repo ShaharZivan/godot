@@ -1751,6 +1751,36 @@ void RasterizerCanvasGLES3::light_update_shadow(RID p_rid, int p_shadow_index, c
 
 	};
 
+	// Every occluder is drawn on its own, up to four times, so first drop the ones this light can't reach.
+	struct ShadowOccluder {
+		OccluderPolygon *polygon = nullptr;
+		Transform2D modelview;
+		Vector2 corners[4]; // Bounds, in light space.
+	};
+	static thread_local LocalVector<ShadowOccluder> occluders;
+	occluders.clear();
+	for (LightOccluderInstance *instance = p_occluders; instance; instance = instance->next) {
+		OccluderPolygon *co = occluder_polygon_owner.get_or_null(instance->occluder);
+
+		// Occluders with a height cast finite shadows in the height shadow pass instead.
+		if (!co || co->vertex_array == 0 || instance->height > 0.0 || !(p_light_mask & instance->light_mask)) {
+			continue;
+		}
+		if (!p_light_rect.intersects_transformed(instance->xform_cache, instance->aabb_cache)) {
+			continue;
+		}
+
+		ShadowOccluder so;
+		so.polygon = co;
+		so.modelview = p_light_xform * instance->xform_cache;
+		const Rect2 &aabb = instance->aabb_cache;
+		so.corners[0] = so.modelview.xform(aabb.position);
+		so.corners[1] = so.modelview.xform(aabb.position + Vector2(aabb.size.x, 0.0));
+		so.corners[2] = so.modelview.xform(aabb.position + Vector2(0.0, aabb.size.y));
+		so.corners[3] = so.modelview.xform(aabb.position + aabb.size);
+		occluders.push_back(so);
+	}
+
 	for (int i = 0; i < 4; i++) {
 		glViewport((state.shadow_texture_size / 4) * i, p_shadow_index * 2, (state.shadow_texture_size / 4), 2);
 
@@ -1760,18 +1790,29 @@ void RasterizerCanvasGLES3::light_update_shadow(RID p_rid, int p_shadow_index, c
 		shadow_render.shader.version_set_uniform(CanvasOcclusionShaderGLES3::DIRECTION, directions[i].x, directions[i].y, shadow_render.shader_version, variant);
 		shadow_render.shader.version_set_uniform(CanvasOcclusionShaderGLES3::Z_FAR, p_far, shadow_render.shader_version, variant);
 
-		LightOccluderInstance *instance = p_occluders;
-
-		while (instance) {
-			OccluderPolygon *co = occluder_polygon_owner.get_or_null(instance->occluder);
-
-			// Occluders with a height cast finite shadows in the height shadow pass instead.
-			if (!co || co->vertex_array == 0 || instance->height > 0.0 || !(p_light_mask & instance->light_mask)) {
-				instance = instance->next;
+		for (const ShadowOccluder &so : occluders) {
+			// Bounds entirely past one side of this quarter's view would be clipped away.
+			// (Clip space x and w don't depend on the occluder's z.)
+			const Projection &p = projections[i];
+			int behind = 0;
+			int beyond = 0;
+			int left = 0;
+			int right = 0;
+			for (const Vector2 &c : so.corners) {
+				const real_t x = p.columns[0].x * c.x + p.columns[1].x * c.y + p.columns[3].x;
+				const real_t w = p.columns[0].w * c.x + p.columns[1].w * c.y + p.columns[3].w;
+				const real_t margin = 0.01;
+				behind += w < -margin;
+				beyond += w > p_far + margin;
+				left += x < -w - margin;
+				right += x > w + margin;
+			}
+			if (behind == 4 || beyond == 4 || left == 4 || right == 4) {
 				continue;
 			}
 
-			Transform2D modelview = p_light_xform * instance->xform_cache;
+			const OccluderPolygon *co = so.polygon;
+			const Transform2D &modelview = so.modelview;
 			shadow_render.shader.version_set_uniform(CanvasOcclusionShaderGLES3::MODELVIEW1, modelview.columns[0][0], modelview.columns[1][0], 0, modelview.columns[2][0], shadow_render.shader_version, variant);
 			shadow_render.shader.version_set_uniform(CanvasOcclusionShaderGLES3::MODELVIEW2, modelview.columns[0][1], modelview.columns[1][1], 0, modelview.columns[2][1], shadow_render.shader_version, variant);
 
@@ -1790,8 +1831,6 @@ void RasterizerCanvasGLES3::light_update_shadow(RID p_rid, int p_shadow_index, c
 
 			glBindVertexArray(co->vertex_array);
 			glDrawElements(GL_TRIANGLES, 3 * co->line_point_count, GL_UNSIGNED_SHORT, nullptr);
-
-			instance = instance->next;
 		}
 	}
 
